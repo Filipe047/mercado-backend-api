@@ -1,0 +1,351 @@
+from __future__ import annotations
+from datetime import date as DateValue, datetime, timezone
+from typing import Annotated, Literal
+from pydantic import BaseModel, ConfigDict, Field, EmailStr, StringConstraints, HttpUrl, TypeAdapter, field_validator, model_validator
+from decimal import Decimal
+
+# Keep aliases stable for the Angular API contract.
+def to_camel(value: str) -> str:
+    parts = value.split("_")
+    return parts[0] + "".join(part[:1].upper() + part[1:] for part in parts[1:])
+
+class APIModel(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, from_attributes=True, use_enum_values=True, extra="forbid")
+
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=160)]
+NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+PositiveQuantity = Annotated[int, Field(gt=0)]
+NonNegativeQuantity = Annotated[int, Field(ge=0)]
+PositiveMoney = Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=2)]
+HTTP_URL_ADAPTER = TypeAdapter(HttpUrl)
+ImageURL = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500), Field(json_schema_extra={"format": "uri"})]
+
+class CustomerCreate(APIModel):
+    name: Name
+    email: EmailStr
+    phone: Annotated[str, StringConstraints(strip_whitespace=True, min_length=8, max_length=40)]
+    marketing_opt_in: bool = False
+    marketing_consent_at: datetime | None = None
+class CustomerUpdate(APIModel):
+    name: Name | None = None
+    email: EmailStr | None = None
+    phone: Annotated[str, StringConstraints(strip_whitespace=True, min_length=8, max_length=40)] | None = None
+    favorite: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)] | None = None
+    status: Literal["Ativo", "Novo", "Inativo"] | None = None 
+    marketing_opt_in: bool | None = None
+    marketing_consent_at: datetime | None = None
+class CustomerOut(APIModel):
+    id: str
+    card_id: str
+    name: str
+    email: str
+    phone: str
+    since: DateValue
+    spend: float
+    visits: int
+    favorite: str
+    status: Literal["Ativo", "Novo", "Inativo"]
+    marketing_opt_in: bool = False
+    marketing_consent_at: datetime | None = None
+class ProductCreate(APIModel):
+    name: Name
+    category: NonEmpty
+    price: PositiveMoney
+    unit: NonEmpty
+    on_hand: NonNegativeQuantity = 0
+    minimum: NonNegativeQuantity = 0
+    barcode: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)] | None = None
+    image_url: ImageURL | None = None
+    nutrition_serving_size: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)] | None = None
+    nutrition_energy_kcal: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=3)
+    nutrition_protein_g: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=3)
+    nutrition_carbs_g: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=3)
+    nutrition_fat_g: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=3)
+    nutrition_fiber_g: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=3)
+    nutrition_source: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)] | None = None
+    nutrition_verified: bool = False
+
+    @field_validator("image_url")
+    @classmethod
+    def validate_image_url(cls, value: str | None) -> str | None:
+        if value is not None:
+            try:
+                HTTP_URL_ADAPTER.validate_python(value)
+            except ValueError as exc:
+                raise ValueError("A imagem deve usar uma URL HTTP ou HTTPS válida.") from exc
+        return value
+
+    @model_validator(mode="after")
+    def require_verified_nutrition_source(self):
+        values = (self.nutrition_energy_kcal, self.nutrition_protein_g, self.nutrition_carbs_g, self.nutrition_fat_g, self.nutrition_fiber_g)
+        if self.nutrition_verified and (not self.nutrition_source or not self.nutrition_serving_size or not any(value is not None for value in values)):
+            raise ValueError("Para confirmar os valores nutricionais, indique a porção, a fonte e pelo menos um nutriente.")
+        return self
+class ProductUpdate(APIModel):
+    name: Name | None = None
+    category: NonEmpty | None = None
+    price: PositiveMoney | None = None
+    unit: NonEmpty | None = None
+    icon: str | None = None
+    tone: str | None = None
+    active: bool | None = None
+    image_url: ImageURL | None = None
+    nutrition_serving_size: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)] | None = None
+    nutrition_energy_kcal: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=3)
+    nutrition_protein_g: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=3)
+    nutrition_carbs_g: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=3)
+    nutrition_fat_g: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=3)
+    nutrition_fiber_g: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=3)
+    nutrition_source: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)] | None = None
+    nutrition_verified: bool | None = None
+
+    @field_validator("image_url")
+    @classmethod
+    def validate_image_url(cls, value: str | None) -> str | None:
+        if value is not None:
+            try:
+                HTTP_URL_ADAPTER.validate_python(value)
+            except ValueError as exc:
+                raise ValueError("A imagem deve usar uma URL HTTP ou HTTPS válida.") from exc
+        return value
+
+    @model_validator(mode="after")
+    def require_verified_nutrition_source(self):
+        if self.nutrition_verified is True:
+            values = (self.nutrition_energy_kcal, self.nutrition_protein_g, self.nutrition_carbs_g, self.nutrition_fat_g, self.nutrition_fiber_g)
+            if not self.nutrition_source or not self.nutrition_serving_size or not any(value is not None for value in values):
+                raise ValueError("Para confirmar os valores nutricionais, envie porção, fonte e pelo menos um nutriente.")
+        return self
+class ProductOut(APIModel):
+    id: str
+    name: str
+    category: str
+    price: float
+    unit: str
+    icon: str
+    tone: str
+    image_url: str | None = None
+    nutrition_serving_size: str | None = None
+    nutrition_energy_kcal: float | None = None
+    nutrition_protein_g: float | None = None
+    nutrition_carbs_g: float | None = None
+    nutrition_fat_g: float | None = None
+    nutrition_fiber_g: float | None = None
+    nutrition_source: str | None = None
+    nutrition_verified: bool = False
+    nutrition_verified_at: datetime | None = None
+class BarcodeOut(APIModel):
+    code: str
+    product_id: str
+
+class StockOut(APIModel):
+    product_id: str
+    on_hand: int
+    minimum: int
+    unit: str
+
+class StockUpdate(APIModel):
+    on_hand: NonNegativeQuantity | None = None
+    minimum: NonNegativeQuantity | None = None
+    unit: NonEmpty | None = None
+
+class PurchaseItemCreate(APIModel):
+    product_id: NonEmpty
+    quantity: PositiveQuantity
+    price: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+
+class PurchaseItemOut(APIModel):
+    product_id: str
+    quantity: int
+    price: float
+
+class PurchaseCreate(APIModel):
+    id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=48)] | None = None
+    customer_id: str | None = None
+    date: DateValue | None = None
+    time: Annotated[str, StringConstraints(pattern=r"^\d{2}:\d{2}$")] | None = None
+    items: Annotated[list[PurchaseItemCreate], Field(min_length=1)]
+    total: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+    channel: Literal["Loja"] = "Loja"
+    status: Literal["Concluída"] = "Concluída"
+
+    @model_validator(mode="after")
+    def unique_product_lines(self):
+        ids = [item.product_id for item in self.items]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Cada produto deve aparecer uma única vez; some as quantidades por linha.")
+        return self
+
+class PurchaseOut(APIModel):
+    id: str
+    customer_id: str | None
+    date: DateValue
+    time: str
+    items: list[PurchaseItemOut]
+    total: float
+    channel: Literal["Loja"]
+    status: Literal["Concluída", "Em revisão"]
+
+class SupplierCreate(APIModel):
+    name: Name
+    category: NonEmpty
+    contact: NonEmpty
+    email: EmailStr
+    lead_time: NonNegativeQuantity
+    active: bool = True
+
+class SupplierOut(APIModel):
+    id: str
+    name: str
+    category: str
+    contact: str
+    email: str
+    lead_time: int
+    active: bool
+
+class StockMovementCreate(APIModel):
+    id: str | None = None
+    product_id: NonEmpty
+    quantity: PositiveQuantity
+    date: DateValue | None = None
+    supplier: str | None = None
+    supplier_id: str | None = None
+    reason: str | None = None
+    type: Literal["Entrada", "Perda", "Devolução"]
+
+class StockMovementOut(APIModel):
+    id: str
+    product_id: str
+    quantity: int
+    date: DateValue
+    supplier: str | None = None
+    reason: str | None = None
+    type: Literal["Entrada", "Perda", "Devolução"]
+
+class MonthlyDemandUpsert(APIModel):
+    month: Annotated[str, StringConstraints(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")]
+    product_id: NonEmpty
+    registered_units: NonNegativeQuantity
+    visitor_units: NonNegativeQuantity
+    source: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)] = "imported"
+
+class MonthlyDemandOut(APIModel):
+    month: str
+    product_id: str
+    registered_units: int
+    visitor_units: int
+    source: str
+
+class ProductForecast(APIModel):
+    product: ProductOut
+    monthly_units: int
+    registered_units: int
+    visitor_units: int
+    average_monthly_units: int
+    trend_percent: int
+    days_of_cover: int
+    on_hand: int
+    minimum: int
+    reorder_units: int
+    confidence: Literal["Baixa", "Indicativa"]
+
+class StrategicRecommendation(APIModel):
+    title: str
+    detail: str
+    action: str
+    tone: Literal["amber", "green", "blue"]
+    basis: Annotated[list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]], Field(max_length=4)] = Field(default_factory=list)
+
+class APIError(APIModel):
+    detail: str
+
+class CustomerRecommendation(APIModel):
+    customer: CustomerOut | None
+    product_name: str
+    reason: str
+
+class MonthlyTotal(APIModel):
+    month: str
+    registered_units: int
+    visitor_units: int
+
+class AnalyticsDashboard(APIModel):
+    total_sales: float
+    purchases_today: int
+    registered_customers: int
+    products_to_restock: int
+    purchases: list[PurchaseOut]
+    stock_alerts: list[StockOut]
+
+class LoginRequest(APIModel):
+    email: EmailStr
+    password: str
+
+class LoginResponse(APIModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    admin: dict[str, str]
+
+class AssistantHistoryMessage(APIModel):
+    role: Literal["user", "assistant"]
+    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+
+class AssistantRequest(APIModel):
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+    customer_id: Annotated[str, StringConstraints(strip_whitespace=True, max_length=32)] | None = None
+    history: Annotated[list[AssistantHistoryMessage], Field(max_length=12)] = Field(default_factory=list)
+
+class AssistantResponse(APIModel):
+    answer: str
+    mode: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)] = "rules-demo"
+    generated_at: datetime
+
+
+NotificationCategory = Literal["stock_restock", "personalized_recommendation", "general_campaign", "seasonal_campaign", "extraordinary"]
+NotificationStatus = Literal["pending_approval", "scheduled", "sending", "sent", "failed", "cancelled"]
+class NotificationOut(APIModel):
+    id: str
+    title: str
+    category: NotificationCategory
+    schedule_mode: Literal["fixed", "dynamic"]
+    scheduled_at: datetime
+    status: NotificationStatus
+    approval_required: bool
+    customer_id: str | None = None
+    product_id: str | None = None
+    subject: str
+    body: str
+    created_at: datetime
+    trigger_description: str | None = None
+    attempt_count: int = 0
+    last_error: str | None = None
+class CampaignCreate(APIModel):
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+    category: Literal["general_campaign", "seasonal_campaign", "extraordinary"]
+    schedule_mode: Literal["fixed"]
+    scheduled_at: datetime
+    subject: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=10000)]
+
+    @field_validator("scheduled_at")
+    @classmethod
+    def require_future_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("A data da campanha deve incluir o fuso horário.")
+        value = value.astimezone(timezone.utc)
+        if value <= datetime.now(timezone.utc):
+            raise ValueError("Escolha uma data futura para a campanha.")
+        return value
+
+class NotificationRetryRequest(APIModel):
+    acknowledge_possible_duplicate: Literal[True]
+
+class CampaignDraftRequest(APIModel):
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=160)]
+    category: Literal["general_campaign", "seasonal_campaign", "extraordinary"]
+    brief: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] = ""
+
+class CampaignDraftOut(APIModel):
+    subject: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=240)]
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=10000)]
