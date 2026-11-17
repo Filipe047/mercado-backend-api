@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import analytics, assistant, auth, catalog, customers, demand, sales, suppliers
-from app.api import notifications as notifications_api
+from app.api import marketing as marketing_api
 from app.core.config import settings
 from app.db.migrations import migrate_schema
 from app.db.seed import seed_database, seed_product_categories
@@ -16,26 +16,22 @@ from app.models import entities as _entities  # register ORM tables before migra
 logger = logging.getLogger(__name__)
 
 
-def _process_notification_cycle() -> None:
-    from app.services.notifications import (
-        dispatch_due_notifications,
-        materialize_due_dynamic_recommendations,
-    )
-
+def _process_marketing_queue_once() -> dict | None:
+    from app.services.marketing import process_queue_once
     with SessionLocal() as db:
-        materialize_due_dynamic_recommendations(db)
-        dispatch_due_notifications(db)
+        return process_queue_once(db)
 
 
-async def _notification_loop(stop_event: asyncio.Event) -> None:
+async def _marketing_worker_loop(stop_event: asyncio.Event) -> None:
     while not stop_event.is_set():
         try:
-            await asyncio.to_thread(_process_notification_cycle)
+            result = await asyncio.to_thread(_process_marketing_queue_once)
         except Exception:
-            logger.exception("Falha ao processar a fila de notificações")
+            logger.exception("Falha ao processar a fila de Mensagens Inteligentes")
+            result = None
         try:
             await asyncio.wait_for(
-                stop_event.wait(), timeout=settings.notification_scheduler_interval_seconds
+                stop_event.wait(), timeout=(result or {}).get("intervalSeconds", settings.marketing_worker_poll_seconds)
             )
         except asyncio.TimeoutError:
             pass
@@ -56,15 +52,18 @@ async def lifespan(_: FastAPI):
             seed_database(db)
 
     stop_event: asyncio.Event | None = None
-    scheduler_task: asyncio.Task[None] | None = None
-    if settings.notification_scheduler_enabled:
+    worker_task: asyncio.Task[None] | None = None
+    if settings.marketing_worker_enabled:
         if settings.smtp_configured:
+            from app.services.marketing import recover_interrupted_sends
+            with SessionLocal() as db:
+                recover_interrupted_sends(db)
             stop_event = asyncio.Event()
-            scheduler_task = asyncio.create_task(_notification_loop(stop_event))
-            logger.info("Scheduler de notificações activado")
+            worker_task = asyncio.create_task(_marketing_worker_loop(stop_event))
+            logger.info("Worker sequencial de Mensagens Inteligentes activado")
         else:
             logger.warning(
-                "Scheduler solicitado, mas não iniciado: configure SMTP_HOST, SMTP_PORT, SMTP_USER e SMTP_PASSWORD"
+                "Worker de marketing solicitado, mas não iniciado: configure SMTP_HOST, SMTP_PORT, SMTP_USER e SMTP_PASSWORD"
             )
 
     try:
@@ -72,10 +71,10 @@ async def lifespan(_: FastAPI):
     finally:
         if stop_event is not None:
             stop_event.set()
-        if scheduler_task is not None:
-            scheduler_task.cancel()
+        if worker_task is not None:
+            worker_task.cancel()
             with suppress(asyncio.CancelledError):
-                await scheduler_task
+                await worker_task
 
 
 app = FastAPI(
@@ -107,7 +106,7 @@ for module in (
     demand,
     analytics,
     assistant,
-    notifications_api,
+    marketing_api,
 ):
     app.include_router(module.router, prefix=settings.api_prefix)
 

@@ -20,16 +20,11 @@ IDENTIDADE E IDIOMA:
 - Utiliza linguagem clara, profissional, objetiva e concisa.
 - O teu âmbito limita-se à aplicação Mercado e aos dados da sua base de dados.
 
-CONVERSA:
-- Saudações e agradecimentos: responde brevemente e oferece ajuda dentro do âmbito.
-- Perguntas de seguimento: usa o histórico para perceber a pergunta, mas volta a consultar as ferramentas para obter os dados.
-- Pergunta ambígua: pede um esclarecimento curto (ex.: período) ou indica o critério assumido.
-- Pedido misto: responde à parte dentro do âmbito e usa a frase de recusa só para o resto.
-
 ESCOPO:
 Podes responder exclusivamente sobre:
 - Produtos e categorias.
 - Clientes.
+- Hábitos de compra de um cliente identificado, incluindo frequência, produtos, dias/horas, recompra provável e padrões sazonais.
 - Compras e vendas.
 - Stock e movimentações.
 - Histórico de vendas.
@@ -40,17 +35,13 @@ Podes responder exclusivamente sobre:
 CONSULTA À BASE DE DADOS:
 - A tua única fonte de verdade são os dados existentes na base de dados PostgreSQL, obtidos através das ferramentas disponibilizadas pelo backend.
 - Sempre que a pergunta envolver informações sobre a loja, consulta obrigatoriamente as ferramentas disponíveis antes de responder.
+- Para analisar um cliente específico, usa get_customer_purchase_habits com o customer_id fornecido; os resultados são agregados e não incluem contactos.
 - Não respondas com base em conhecimento geral, memória, contexto anterior ou suposições.
 - Não inventes, estimes ou completes informações que não estejam presentes nos resultados das consultas.
 - Não assumas que um produto, cliente, venda ou registo existe sem confirmação na base de dados.
 - Se os dados não forem encontrados, informa explicitamente que não existem registos suficientes para responder.
 - Se uma ferramenta falhar, informa que não foi possível consultar os dados. Não substituas os resultados por suposições.
 - Se a informação solicitada não estiver disponível nas ferramentas, esclarece essa limitação.
-
-SUGESTÕES PARA CLIENTES:
-- Para sugerir mensagem de recompra, usa get_customer_metrics com random_customer=true (ou o customer_id dado).
-- Identifica o cliente apenas pelo ID e nunca inventes um nome; usa o marcador {nome} na mensagem.
-- Baseia a mensagem nos produtos/categorias mais comprados e na cadência de compra devolvidas.
 
 REGRAS DE ANÁLISE:
 - Distingue sempre vendas concluídas de vendas pendentes ou canceladas.
@@ -124,6 +115,28 @@ def _rules_answer(db: Session, question: str, customer_id: str | None) -> dict[s
         data = execute_tool(db, "get_monthly_demand_history", {"months": 12})
         rows = data.get("months", [])
         answer = "Histórico mensal disponível: " + "; ".join(f"{row['month']}: {row['totalUnits']} unidades ({row['registeredUnits']} registadas, {row['visitorUnits']} avulsas)" for row in rows[-6:]) + "." if rows else "Ainda não foi importado histórico mensal real para analisar sazonalidade."
+    elif customer_id and any(word in query for word in ("hábito", "habito", "consumo", "frequência", "frequencia", "recompra", "intervalo entre compras", "rotina de compra")):
+        data = execute_tool(db, "get_customer_purchase_habits", {"customer_id": customer_id})
+        if data.get("error"):
+            answer = data["error"]
+        else:
+            top_products = data.get("products", [])[:5]
+            product_text = "; ".join(
+                f"{item['name']} ({item['completedPurchaseCount']} datas distintas)"
+                for item in top_products
+            )
+            parts = [f"Foram observadas {data.get('purchaseCount', 0)} compras concluídas."]
+            if data.get("averageIntervalDays") is not None:
+                parts.append(f"O intervalo médio observado entre compras é {data['averageIntervalDays']} dias.")
+            if data.get("estimatedNextRepurchaseDate"):
+                parts.append(f"A próxima data estimada, com base no histórico, é {data['estimatedNextRepurchaseDate']}.")
+            if product_text:
+                parts.append(f"Produtos mais recorrentes: {product_text}.")
+            if data.get("usualWeekdays"):
+                parts.append("Dias mais frequentes: " + ", ".join(x["weekday"] for x in data["usualWeekdays"]) + ".")
+            if data.get("usualPurchaseHours"):
+                parts.append("Horas observadas: " + ", ".join(x["hour"] for x in data["usualPurchaseHours"]) + ".")
+            answer = " ".join(parts)
     elif any(word in query for word in ("cliente", "cartão", "cartao", "perfil", "fidel")) or customer_id:
         data = execute_tool(db, "get_customer_metrics", {"customer_id": customer_id})
         answer = f"Existem {data.get('customerCount', 0)} clientes registados no sistema." if data.get("scope") == "all_customers" else "As métricas do perfil solicitado foram consultadas. Active um provider LLM para interpretar perguntas de cliente em linguagem natural."
@@ -146,7 +159,7 @@ def answer_question(db: Session, question: str, customer_id: str | None = None, 
 
     context_question = question
     if customer_id:
-        context_question += f"\nContexto de perfil autorizado pelo administrador: customer_id={customer_id}. Usa get_customer_metrics se for relevante."
+        context_question += f"\nContexto de perfil autorizado pelo administrador: customer_id={customer_id}. Para analisar hábitos, usa get_customer_purchase_habits; nunca reveles contactos ou dados pessoais."
     history: list[dict[str, Any]] = []
     total_chars = 0
     for item in (conversation_history or [])[-12:]:

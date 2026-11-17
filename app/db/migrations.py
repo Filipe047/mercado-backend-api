@@ -31,6 +31,10 @@ def migrate_schema(engine: Engine) -> None:
         },
     }
     with engine.begin() as conn:
+        if engine.dialect.name == "sqlite":
+            conn.execute(text("INSERT OR IGNORE INTO marketing_worker_leases (id) VALUES ('global')"))
+        else:
+            conn.execute(text("INSERT INTO marketing_worker_leases (id) VALUES ('global') ON CONFLICT (id) DO NOTHING"))
         inspector = inspect(conn)
         tables = set(inspector.get_table_names())
         for table, columns in additions.items():

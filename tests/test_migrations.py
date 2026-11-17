@@ -19,5 +19,7 @@ def test_additive_migration_preserves_legacy_rows_and_is_idempotent():
     with engine.connect() as conn:
         legacy = conn.execute(text("SELECT id, marketing_opt_in FROM customers WHERE id='CLI-OLD'")).one()
         assert legacy.id == "CLI-OLD" and legacy.marketing_opt_in in (0, False)
-        assert "notifications" in inspect(conn).get_table_names()
-        assert "product_categories" in inspect(conn).get_table_names()
+        tables = set(inspect(conn).get_table_names())
+        assert "notifications" in tables
+        assert "product_categories" in tables
+        assert {"marketing_generation_batches", "marketing_messages", "marketing_delivery_batches", "marketing_queue"} <= tables

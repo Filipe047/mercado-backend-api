@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.ai.contracts import ToolDefinition
 from app.models.entities import Customer, MonthlyDemand, Product, Purchase, PurchaseItem, StockRecord, Supplier
 from app.services.forecast import build_forecasts
+from app.services.customer_habits import get_customer_purchase_habits
 
 logger = logging.getLogger(__name__)
 LUANDA = ZoneInfo("Africa/Luanda")
@@ -45,6 +46,10 @@ class MonthlyHistoryArgs(ToolArgs):
 
 class CustomerMetricsArgs(ToolArgs):
     customer_id: str | None = Field(default=None, max_length=32)
+
+
+class CustomerPurchaseHabitsArgs(ToolArgs):
+    customer_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)]
 
 
 class ProductLookupArgs(ToolArgs):
@@ -229,6 +234,13 @@ def _customer_metrics(db: Session, args: CustomerMetricsArgs) -> dict[str, Any]:
     }
 
 
+def _customer_purchase_habits(db: Session, args: CustomerPurchaseHabitsArgs) -> dict[str, Any]:
+    profile = get_customer_purchase_habits(db, args.customer_id)
+    if not profile.get("found"):
+        return {"error": "Cliente não encontrado."}
+    return profile
+
+
 def _product_lookup(db: Session, args: ProductLookupArgs) -> dict[str, Any]:
     query_text = args.query.strip()
     products = list(db.scalars(select(Product).where(Product.active.is_(True), (Product.id == query_text) | Product.name.ilike(f"%{query_text}%")).order_by(Product.name).limit(args.limit)).all())
@@ -247,6 +259,7 @@ TOOL_SPECS: tuple[ToolDefinition, ...] = (
     ToolDefinition("get_restock_plan", "Calcula quantidades e timing sugeridos a partir do stock e da previsão determinística do backend. É somente recomendação: nunca cria encomendas.", RestockArgs),
     ToolDefinition("get_monthly_demand_history", "Consulta histórico mensal agregado por segmento, excluindo dados marcados demo-synthetic. Use para sazonalidade e padrões de consumo.", MonthlyHistoryArgs),
     ToolDefinition("get_customer_metrics", "Consulta métricas agregadas e comportamento de compra. Sem customer_id devolve contagens, média de visitas e categorias calculadas das compras concluídas; com ID devolve visitas, gasto e produtos/categorias comprados. Nunca inclui email, telefone, nome, número de cartão ou texto livre de perfil.", CustomerMetricsArgs),
+    ToolDefinition("get_customer_purchase_habits", "Analisa os hábitos de compra de um único cliente identificado pelo customer_id: frequência, produtos adquiridos, datas e horas observadas, intervalo médio, recompra provável, sazonalidade mensal e produtos comprados em conjunto. Devolve apenas factos de compras concluídas; nunca inclui contactos ou dados pessoais. Use para perguntas de hábitos, frequência ou recompra de um cliente.", CustomerPurchaseHabitsArgs),
     ToolDefinition("lookup_products", "Procura produtos activos por ID ou nome e devolve preço/stock para responder a perguntas de catálogo.", ProductLookupArgs),
 )
 TOOL_MAP = {tool.name: tool for tool in TOOL_SPECS}
@@ -257,6 +270,7 @@ HANDLERS = {
     "get_restock_plan": _restock_plan,
     "get_monthly_demand_history": _monthly_history,
     "get_customer_metrics": _customer_metrics,
+    "get_customer_purchase_habits": _customer_purchase_habits,
     "lookup_products": _product_lookup,
 }
 

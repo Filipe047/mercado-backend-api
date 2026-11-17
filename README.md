@@ -24,7 +24,7 @@ O SQLite local não requer serviço adicional. A API fica em `http://localhost:8
 
 ## PostgreSQL
 
-Com Docker Compose, o serviço `db` inicia PostgreSQL 16 e a API liga-se a ele. O Compose inicia sem seeds.
+Com Docker Compose, o serviço `db` inicia PostgreSQL 16 e a API liga-se a ele. O Compose inicia sem seeds. As variáveis `SMTP_*` e `MARKETING_*` são encaminhadas ao container; configure-as no `.env` local e active o worker só quando o SMTP estiver pronto.
 
 ```bash
 cp .env.example .env
@@ -184,6 +184,7 @@ Todos os endpoints usam prefixo `/api/v1`; a documentação completa é gerada p
 | Procura | `GET/PUT /monthly-demand`, `POST /monthly-demand/import` |
 | Analytics | `GET /analytics/dashboard`, `/forecasts`, `/monthly-totals`, `/recommendations`, `/customer-recommendation` |
 | Assistente | `POST /assistant/ask` |
+| Mensagens Inteligentes | `GET /marketing/customers/eligible`, `GET /marketing/customers/{customerId}/habits`, `POST /marketing/messages/generate`, `GET/PATCH /marketing/messages`, `POST /marketing/messages/{id}/approve`, `POST /marketing/messages/{id}/regenerate`, `POST /marketing/queue`, `GET /marketing/batches[/{batchId}]` |
 
 ## Testes
 
@@ -198,32 +199,36 @@ Os testes usam uma base SQLite temporária e chamam seeds explicitamente para ve
 
 A descrição dos formatos de tool calling e as referências oficiais consultadas estão em [docs/ai-integration.md](docs/ai-integration.md). A implementação correspondente está em `app/ai/providers/` e `app/ai/tools.py`.
 
-## Fotografias, consentimento e notificações
+## Fotografias, consentimento e Mensagens Inteligentes
+O gestor pode enviar `imageUrl` HTTP ou HTTPS no cadastro ou edição de um produto. O backend valida o esquema, host e limite de 500 caracteres, guarda a URL no campo `image_url` e não faz pedidos de rede para a imagem. Campos nutricionais são facultativos; só os marcados como verificados, com fonte e porção, são apresentados como nutrição confirmada.
 
-O gestor pode enviar `imageUrl` HTTP ou HTTPS no cadastro ou edição de um produto. O backend valida o esquema, host e limite de 500 caracteres, guarda a URL no campo `image_url` e não faz pedidos de rede para a imagem. Campos nutricionais por porção são opcionais; a IA só utiliza valores marcados como verificados com fonte e porção, e qualquer alteração aos valores revoga essa confirmação.
+`marketingOptIn` é falso por omissão. A lista de destinatários inclui apenas clientes com consentimento activo e email não vazio. O perfil de hábitos é uma consulta read-only que faz JOIN de `Customer`, compras concluídas, linhas de compra e produtos; apresenta frequência, produtos, datas/horas, sazonalidade observada e intervalo médio. A próxima recompra só é estimada quando existem pelo menos três datas distintas (dois intervalos positivos). A ferramenta `get_customer_purchase_habits` é registada numa allowlist, com argumentos tipados e escopo por token opaco; não aceita SQL livre. A IA não recebe nome/email/telefone/cartão do destinatário. Produtos recomendados são filtrados pelo backend contra compras reais, produtos activos e stock positivo; IDs retornados pelo provider são cruzados com os candidatos. Valores nutricionais só são divulgados se verificados. O provider redige texto, nunca envia email; conteúdo inválido, não fundamentado ou com alegações não verificáveis é rejeitado e não cria um rascunho alternativo.
 
-`marketingOptIn` é falso por omissão. Ao activar consentimento explicitamente, o backend regista `marketingConsentAt`; revogar limpa a data. A migração atribui falso aos clientes antigos. Não envie comunicação comercial a quem não tem consentimento.
-
-Todas as rotas seguintes exigem Bearer de administrador:
-
+Todas as rotas seguintes requerem Bearer de administrador:
 | Método e rota | Uso |
 |---|---|
-| `GET /api/v1/notifications` | Fila persistente e estados. |
-| `GET /api/v1/notifications/calendar?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD` | Eventos fixos e previsões dinâmicas; previsões são apenas informativas e nunca enviam email. |
-| `POST /api/v1/notifications/campaigns/draft` | A IA devolve um rascunho editável sem ferramentas, destinatários, persistência, agenda ou envio. |
-| `POST /api/v1/notifications/campaigns` | Cria campanha fixa `pending_approval` (geral, sazonal ou extraordinária); `scheduledAt` requer timezone e data futura. |
-| `POST /api/v1/notifications/{id}/approve` | Aprova e transita para `scheduled`. |
-| `POST /api/v1/notifications/{id}/reject` | Rejeita, marcando `cancelled`. |
-| `POST /api/v1/notifications/{id}/retry` | Reagenda apenas alerta/recomendação individual falhada, após confirmação explícita de possível duplicação; campanhas gerais não podem ser reenviadas automaticamente. |
+| `GET /api/v1/marketing/customers/eligible` | Clientes com opt-in e email; retorna apenas `{id,name,email}`. |
+| `GET /api/v1/marketing/customers/{customerId}/habits` | Perfil histórico observado, sem contactos nem cartão. |
+| `POST /api/v1/marketing/messages/generate` | `{audience:"allEligible"|"selected",customerIds?:string[]}`; produz batch de rascunhos, com contagens geradas/ignoradas. |
+| `GET /api/v1/marketing/messages?status=draft|approved|queued|sending|sent|failed` | Lista mensagens e conteúdo/produtos/recomendação. |
+| `PATCH /api/v1/marketing/messages/{id}` | Edita assunto e corpo antes do envio; se estava aprovada, volta a rascunho e exige nova aprovação. |
+| `POST /api/v1/marketing/messages/{id}/approve` | Revalida consentimento e email antes da aprovação explícita. |
+| `POST /api/v1/marketing/messages/{id}/regenerate` | Regenera um rascunho elegível; mensagens enfileiradas/enviadas não podem ser alteradas. |
+| `POST /api/v1/marketing/queue` | Enfileira uma ou várias mensagens aprovadas; `intervalSeconds` opcional (1–3600); retorna `deliveryBatchId`, `queuedCount` e `intervalSeconds`. |
+| `GET /api/v1/marketing/batches` | Progresso dos batches de entrega: total, enviadas, falhadas, na fila e percentagem. |
+| `GET /api/v1/marketing/batches/{batchId}` | Progresso de um batch, incluindo intervalo. |
 
-Alertas de reposição são criados para compradores registados com consentimento quando o stock transita de zero para positivo por patch ou movimento de entrada/devolução de cliente. Sugestões individuais são preparadas apenas após pelo menos três datas reais de compra e uma combinação observada; a IA recebe factos sem PII, não envia e a recomendação só é materializada após validação de produtos, stock e consentimento. Nutrição aparece apenas quando confirmada na fonte e na mesma porção. A deduplicação usa cliente, produtos e data prevista. O calendário só calcula/exibe datas; o executor SMTP é separado e revalida consentimento, estado do produto e stock antes do envio. SMTP usa `EmailMessage`, `smtplib` e STARTTLS; não é executado durante testes. Campanhas fixas nunca passam aprovação automaticamente.
+Os dados persistem em tabelas aditivas `marketing_generation_batches`, `marketing_messages`, `marketing_delivery_batches` e `marketing_queue`; uma restrição `UNIQUE` impede que a mesma mensagem seja enfileirada mais de uma vez. A fila é sequencial e durável, sem calendário, data futura nem envio antes de enqueue. Uma lease persistente no banco serializa workers de vários processos/instâncias, renova-se durante operações SMTP lentas e impõe o cooldown global entre envios. O worker só inicia com `MARKETING_WORKER_ENABLED=true` e configuração SMTP completa. O padrão é desligado; `MARKETING_DEFAULT_INTERVAL_SECONDS=60`, `MARKETING_WORKER_POLL_SECONDS=2` e `MARKETING_MAX_ATTEMPTS=3` definem predefinições. O intervalo do batch é limitado a 1–3600 segundos.
 
-O scheduler corre somente quando `NOTIFICATION_SCHEDULER_ENABLED=true` e `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER` e `SMTP_PASSWORD` estão definidos. `SMTP_FROM` é opcional; se ficar vazio, o remetente será `SMTP_USER`. O padrão do scheduler é desligado. Envios interrompidos ficam como falhados com resultado indeterminado; não há retry automático para evitar duplicados. A aba Notificações permite retry de mensagem individual após confirmação do gestor; campanhas parcialmente enviadas ficam para revisão manual. Configure TLS/STARTTLS (Gmail: `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`) e uma credencial de aplicação nova. Nenhuma credencial é necessária para gerar OpenAPI ou executar testes.
-
-A migração `app/db/migrations.py` cria tabelas novas e adiciona colunas em falta com inspector antes de `ALTER TABLE`, compatível com SQLite/PostgreSQL e sem apagar dados. Para regenerar o snapshot do backend use `python -m scripts.export_openapi`.
-
-
+Antes de cada SMTP, o worker revalida consentimento/email e disponibilidade dos produtos recomendados. Falhas comprovadamente seguras podem repetir automaticamente até ao máximo configurado; uma desconexão durante a transferência ou resultado SMTP ambíguo é marcado falhado e nunca repetido automaticamente. `SMTP_FROM` é opcional (fallback para `SMTP_USER`); configure STARTTLS e uma credencial de aplicação apenas em ambiente privado. Os testes usam provider/SMTP falsos, SQLite temporário e não contactam serviços externos. A tabela/modelo `notifications` legados e os dados existentes são preservados; não há migração destrutiva.
 
 ## Categorias fixas de produtos
 
 A migração aditiva cria `product_categories`; em cada arranque, `seed_product_categories()` insere/actualiza apenas a lista-mestre de 28 categorias, mesmo quando `SEED_ON_STARTUP=false`. Esse seed não cria clientes, produtos, compras nem vendas. O formulário Angular obtém as opções pela rota autenticada `GET /api/v1/products/categories` (`string[]`) e envia a categoria seleccionada no cadastro. A API rejeita nomes fora da lista e mantém intactas categorias históricas já gravadas em produtos legados.
+
+
+
+read -s -p "Senha do Neon: " NEON_PASS; echo
+export NEON_URL="postgresql://neondb_owner:${npg_wgK4BWuJ3sNx}@ep-frosty-butterfly-banjcz4a-pooler.c-8.eu-central-1.aws.neon.tech/mercadodb?sslmode=require"
+
+pg_restore --no-owner --no-acl -d 'postgresql://neondb_owner:npg_wgK4BWuJ3sNx@ep-frosty-butterfly-banjcz4a-pooler.c-8.eu-central-1.aws.neon.tech/mercadodb?sslmode=require' mercadodb.dump

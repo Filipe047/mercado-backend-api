@@ -1,5 +1,5 @@
 from __future__ import annotations
-from datetime import date as DateValue, datetime, timezone
+from datetime import date as DateValue, datetime
 from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, EmailStr, StringConstraints, HttpUrl, TypeAdapter, field_validator, model_validator
 from decimal import Decimal
@@ -31,7 +31,7 @@ class CustomerUpdate(APIModel):
     email: EmailStr | None = None
     phone: Annotated[str, StringConstraints(strip_whitespace=True, min_length=8, max_length=40)] | None = None
     favorite: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)] | None = None
-    status: Literal["Ativo", "Novo", "Inativo"] | None = None 
+    status: Literal["Ativo", "Novo", "Inativo"] | None = None
     marketing_opt_in: bool | None = None
     marketing_consent_at: datetime | None = None
 class CustomerOut(APIModel):
@@ -44,7 +44,7 @@ class CustomerOut(APIModel):
     spend: float
     visits: int
     favorite: str
-    status: Literal["Ativo", "Novo", "Inativo"]
+    status: Literal['Ativo', 'Novo', 'Inativo']
     marketing_opt_in: bool = False
     marketing_consent_at: datetime | None = None
 class ProductCreate(APIModel):
@@ -301,51 +301,97 @@ class AssistantResponse(APIModel):
     mode: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)] = "rules-demo"
     generated_at: datetime
 
-
-NotificationCategory = Literal["stock_restock", "personalized_recommendation", "general_campaign", "seasonal_campaign", "extraordinary"]
-NotificationStatus = Literal["pending_approval", "scheduled", "sending", "sent", "failed", "cancelled"]
-class NotificationOut(APIModel):
+class EligibleCustomer(APIModel):
     id: str
-    title: str
-    category: NotificationCategory
-    schedule_mode: Literal["fixed", "dynamic"]
-    scheduled_at: datetime
-    status: NotificationStatus
-    approval_required: bool
-    customer_id: str | None = None
-    product_id: str | None = None
+    name: str
+    email: str
+
+class CustomerHabitsOut(APIModel):
+    found: bool
+    purchase_count: int
+    distinct_purchase_dates: int = 0
+    first_purchase_date: str | None = None
+    last_purchase_date: str | None = None
+    average_interval_days: float | None = None
+    estimated_next_repurchase_date: str | None = None
+    seasonality: list[dict[str, object]] = Field(default_factory=list)
+    usual_weekdays: list[dict[str, object]] = Field(default_factory=list)
+    usual_purchase_hours: list[dict[str, object]] = Field(default_factory=list)
+    products: list[dict[str, object]] = Field(default_factory=list)
+    purchases: list[dict[str, object]] = Field(default_factory=list)
+    source: str | None = None
+
+class GenerateMessagesRequest(APIModel):
+    audience: Literal["allEligible", "selected"]
+    customer_ids: list[str] | None = Field(default=None, max_length=1000)
+    @model_validator(mode="after")
+    def selected_requires_ids(self):
+        if self.audience == "selected" and not self.customer_ids:
+            raise ValueError("customerIds é obrigatório para audience=selected.")
+        return self
+
+class RecommendedProduct(APIModel):
+    product_id: str
+    name: str
+    category: str
+    unit: str
+    price_kz: float
+    nutrition_verified: bool
+    nutrition_serving_size: str | None = None
+    energy_kcal: float | None = None
+    protein_g: float | None = None
+    carbs_g: float | None = None
+    fat_g: float | None = None
+    fiber_g: float | None = None
+
+class MarketingMessageOut(APIModel):
+    id: str
+    customer_id: str
+    customer_name: str
+    generation_batch_id: str
+    status: Literal["draft", "approved", "queued", "sending", "sent", "failed"]
     subject: str
     body: str
-    created_at: datetime
-    trigger_description: str | None = None
-    attempt_count: int = 0
+    recommended_products: list[RecommendedProduct]
+    reason: str
+    delivery_batch_id: str | None = None
+    attempt_count: int
+    max_attempts: int
     last_error: str | None = None
-class CampaignCreate(APIModel):
-    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
-    category: Literal["general_campaign", "seasonal_campaign", "extraordinary"]
-    schedule_mode: Literal["fixed"]
-    scheduled_at: datetime
-    subject: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
-    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=10000)]
+    created_at: datetime
+    sent_at: datetime | None = None
 
-    @field_validator("scheduled_at")
-    @classmethod
-    def require_future_timezone(cls, value: datetime) -> datetime:
-        if value.tzinfo is None or value.utcoffset() is None:
-            raise ValueError("A data da campanha deve incluir o fuso horário.")
-        value = value.astimezone(timezone.utc)
-        if value <= datetime.now(timezone.utc):
-            raise ValueError("Escolha uma data futura para a campanha.")
-        return value
+class GenerateMessagesResult(APIModel):
+    generation_batch_id: str
+    generated_count: int
+    skipped_count: int
+    messages: list[MarketingMessageOut]
 
-class NotificationRetryRequest(APIModel):
-    acknowledge_possible_duplicate: Literal[True]
+class MarketingMessageEdit(APIModel):
+    subject: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=12000)]
 
-class CampaignDraftRequest(APIModel):
-    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=160)]
-    category: Literal["general_campaign", "seasonal_campaign", "extraordinary"]
-    brief: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] = ""
+class MarketingQueueRequest(APIModel):
+    message_ids: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=48)]] = Field(min_length=1, max_length=1000)
+    interval_seconds: int | None = Field(default=None, ge=1, le=3600)
+    @model_validator(mode="after")
+    def unique_message_ids(self):
+        if len(self.message_ids) != len(set(self.message_ids)):
+            raise ValueError("messageIds não pode conter IDs repetidos.")
+        return self
 
-class CampaignDraftOut(APIModel):
-    subject: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=240)]
-    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=10000)]
+class MarketingQueueResult(APIModel):
+    delivery_batch_id: str
+    queued_count: int
+    interval_seconds: int
+
+class MarketingBatchProgress(APIModel):
+    id: str
+    status: Literal["queued", "sending", "sent", "failed"]
+    interval_seconds: int
+    total: int
+    sent: int
+    failed: int
+    queued: int
+    progress_percent: int
+    created_at: datetime

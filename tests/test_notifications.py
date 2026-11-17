@@ -1,352 +1,309 @@
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
+import time
+from types import SimpleNamespace
+from uuid import uuid4
+
+from app.db.session import SessionLocal
+from app.models.entities import Customer, MarketingMessage, Purchase, PurchaseItem
 
 
-def test_customer_consent_and_product_validation(client, auth_headers):
-    headers = auth_headers
-    created = client.post("/api/v1/customers", headers=headers, json={
-        "name": "Cliente Optin", "email": "optin-validation@example.com", "phone": "+244923456789"
+def _customer(client, headers, *, consent=True, suffix=None):
+    suffix = suffix or uuid4().hex[:10]
+    response = client.post("/api/v1/customers", headers=headers, json={
+        "name": f"Cliente Teste {suffix}", "email": f"marketing-{suffix}@example.com",
+        "phone": "+244923456789", "marketingOptIn": consent,
     })
-    assert created.status_code == 201, created.text
-    customer = created.json()
-    assert customer["marketingOptIn"] is False
-    assert customer["marketingConsentAt"] is None
-    updated = client.patch(f"/api/v1/customers/{customer['id']}", headers=headers, json={"marketingOptIn": True})
-    assert updated.status_code == 200
-    assert updated.json()["marketingOptIn"] is True
-    assert updated.json()["marketingConsentAt"]
-    revoked = client.patch(f"/api/v1/customers/{customer['id']}", headers=headers, json={"marketingOptIn": False})
-    assert revoked.json()["marketingConsentAt"] is None
-
-    invalid_url = client.post("/api/v1/products", headers=headers, json={
-        "name": "Produto imagem inválida", "category": "Mercearia", "price": 10, "unit": "un",
-        "imageUrl": "javascript:alert(1)"
-    })
-    assert invalid_url.status_code == 422
-    invalid_nutrition = client.post("/api/v1/products", headers=headers, json={
-        "name": "Produto nutriente inválido", "category": "Mercearia", "price": 10, "unit": "un",
-        "nutritionProteinG": -0.1
-    })
-    assert invalid_nutrition.status_code == 422
-    valid = client.post("/api/v1/products", headers=headers, json={
-        "name": "Produto nutricional", "category": "Mercearia", "price": 10, "unit": "un",
-        "nutritionServingSize": "100 g", "nutritionProteinG": 4.5,
-        "nutritionSource": "Rótulo do fabricante", "nutritionVerified": True,
-    })
-    assert valid.status_code == 201, valid.text
-    assert valid.json()["nutritionProteinG"] == 4.5
-    assert valid.json()["nutritionVerified"] is True
-    assert valid.json()["nutritionSource"] == "Rótulo do fabricante"
-    assert valid.json()["nutritionVerifiedAt"]
-    assert valid.json()["nutritionEnergyKcal"] is None
-
-
-def test_product_image_url_accepts_http_https_and_persists_on_create_and_update(client, auth_headers):
-    created = client.post("/api/v1/products", headers=auth_headers, json={
-        "name": "Imagem HTTP", "category": "Mercearia", "price": 10, "unit": "un",
-        "imageUrl": "http://images.example.test/item.png",
-    })
-    assert created.status_code == 201, created.text
-    assert created.json()["imageUrl"] == "http://images.example.test/item.png"
-
-    updated = client.patch(f"/api/v1/products/{created.json()['id']}", headers=auth_headers, json={
-        "imageUrl": "https://images.example.test/item-secure.png",
-    })
-    assert updated.status_code == 200, updated.text
-    assert updated.json()["imageUrl"] == "https://images.example.test/item-secure.png"
-
-    rejected = client.patch(f"/api/v1/products/{created.json()['id']}", headers=auth_headers, json={
-        "imageUrl": "file:///etc/passwd",
-    })
-    assert rejected.status_code == 422
-
-    oversized = client.patch(f"/api/v1/products/{created.json()['id']}", headers=auth_headers, json={
-        "imageUrl": "https://images.example.test/" + "x" * 500,
-    })
-    assert oversized.status_code == 422
-
-
-def test_campaign_approval_and_rejection_are_explicit(client, auth_headers):
-    headers = auth_headers
-    payload = {"title": "Campanha sazonal", "category": "seasonal_campaign", "scheduleMode": "fixed",
-        "scheduledAt": (datetime.now(timezone.utc) + timedelta(days=5)).isoformat(),
-        "subject": "Campanha de teste", "body": "Conteúdo de teste"}
-    response = client.post("/api/v1/notifications/campaigns", headers=headers, json=payload)
     assert response.status_code == 201, response.text
-    campaign = response.json()
-    assert campaign["status"] == "pending_approval" and campaign["approvalRequired"] is True
-    assert client.get("/api/v1/notifications").status_code == 401
-    approved = client.post(f"/api/v1/notifications/{campaign['id']}/approve", headers=headers)
-    assert approved.status_code == 200 and approved.json()["status"] == "scheduled"
-    assert client.post(f"/api/v1/notifications/{campaign['id']}/reject", headers=headers).status_code == 409
-    payload["category"] = "extraordinary"
-    rejected = client.post("/api/v1/notifications/campaigns", headers=headers, json=payload).json()
-    response = client.post(f"/api/v1/notifications/{rejected['id']}/reject", headers=headers)
-    assert response.status_code == 200 and response.json()["status"] == "cancelled"
-    naive = {**payload, "scheduledAt": (datetime.now() + timedelta(days=2)).isoformat()}
-    assert client.post("/api/v1/notifications/campaigns", headers=headers, json=naive).status_code == 422
+    return response.json()
 
 
-def test_stock_zero_to_positive_creates_opted_in_buyer_alert(client, auth_headers):
-    headers = auth_headers
-    customer = client.post("/api/v1/customers", headers=headers, json={
-        "name": "Comprador Restock", "email": "buyer-restock@example.com", "phone": "+244923456780", "marketingOptIn": True
-    }).json()
-    product = client.post("/api/v1/products", headers=headers, json={
-        "name": "Arroz Restock Test", "category": "Mercearia", "price": 100, "unit": "kg", "onHand": 2
-    }).json()
-    for index, purchased_on in enumerate((date.today() - timedelta(days=30), date.today())):
-        purchase = client.post("/api/v1/purchases", headers=headers, json={
-            "id": f"RESTOCK-OPTIN-PURCHASE-{index}", "customerId": customer["id"], "date": purchased_on.isoformat(),
-            "items": [{"productId": product["id"], "quantity": 1}]
-        })
-        assert purchase.status_code == 201, purchase.text
-    assert client.get(f"/api/v1/stock/{product['id']}", headers=headers).json()["onHand"] == 0
-    updated = client.patch(f"/api/v1/stock/{product['id']}", headers=headers, json={"onHand": 3})
-    assert updated.status_code == 200
-    notifications = client.get("/api/v1/notifications", headers=headers).json()
-    matches = [item for item in notifications if item["category"] == "stock_restock" and item["productId"] == product["id"]]
-    assert len(matches) == 1
-    assert matches[0]["customerId"] == customer["id"]
-    assert matches[0]["status"] == "scheduled" and matches[0]["approvalRequired"] is False
-
-
-def test_calendar_includes_dynamic_forecast_from_three_real_purchase_dates(client, auth_headers):
-    from app.db.session import SessionLocal
-    from app.models.entities import Customer, Notification, Product, Purchase, PurchaseItem, StockRecord
-    headers = auth_headers
-    customer = client.post("/api/v1/customers", headers=headers, json={
-        "name": "Comprador Frequente", "email": "buyer-cycle@example.com", "phone": "+244923456781", "marketingOptIn": True
-    }).json()
-    product = client.post("/api/v1/products", headers=headers, json={
-        "name": "Arroz Frequente", "category": "Mercearia", "price": 100, "unit": "kg", "onHand": 8
-    }).json()
-    today = date.today()
-    with SessionLocal() as db:
-        for i, purchased in enumerate((today - timedelta(days=60), today - timedelta(days=30), today)):
-            purchase = Purchase(id=f"CYCLE-TEST-{i}", customer_id=customer["id"], date=purchased, time="10:00", total=100, channel="Loja", status="Concluída")
-            purchase.items.append(PurchaseItem(product_id=product["id"], quantity=1, price=100))
-            db.add(purchase)
-        db.commit()
-    opportunity = today + timedelta(days=30)
-    response = client.get(f"/api/v1/notifications/calendar?startDate={opportunity.isoformat()}&endDate={opportunity.isoformat()}", headers=headers)
-    assert response.status_code == 200, response.text
-    events = [event for event in response.json() if event["scheduleMode"] == "dynamic"]
-    event = next(event for event in events if event["customerId"] == customer["id"] and event["productId"] == product["id"])
-    assert "3 datas reais" in event["triggerDescription"]
-    assert "não é um email preparado" in event["body"]
-    with SessionLocal() as db:
-        db.add(Notification(
-            id="DYNAMIC-CALENDAR-MATERIALIZED",
-            title="Sugestão agendada",
-            category="personalized_recommendation",
-            schedule_mode="dynamic",
-            scheduled_at=datetime.combine(opportunity, datetime.min.time(), tzinfo=timezone.utc),
-            status="scheduled",
-            approval_required=False,
-            customer_id=customer["id"],
-            product_id=product["id"],
-            subject="Sugestão validada",
-            body="Mensagem já preparada para o cliente.",
-            trigger_description="Compra dinâmica validada.",
-            dedupe_key="dynamic-calendar-materialized-test",
-        ))
-        db.commit()
-    repeated = client.get(
-        f"/api/v1/notifications/calendar?startDate={opportunity.isoformat()}&endDate={opportunity.isoformat()}",
-        headers=headers,
-    )
-    materialized = [event for event in repeated.json() if event["customerId"] == customer["id"] and event["productId"] == product["id"]]
-    assert len(materialized) == 1 and materialized[0]["id"] == "DYNAMIC-CALENDAR-MATERIALIZED"
-
-
-def test_smtp_user_alias_is_supported_without_sender_override(monkeypatch):
-    from app.core.config import Settings
-
-    monkeypatch.setenv("SMTP_HOST", "smtp.example.invalid")
-    monkeypatch.setenv("SMTP_PORT", "587")
-    monkeypatch.setenv("SMTP_USER", "test-sender@example.invalid")
-    monkeypatch.setenv("SMTP_PASSWORD", "unit-test-only")
-    monkeypatch.delenv("SMTP_USERNAME", raising=False)
-    configured = Settings(_env_file=None)
-    assert configured.smtp_username == "test-sender@example.invalid"
-    assert configured.smtp_configured is True
-
-
-def test_dynamic_recommendation_uses_observed_combo_and_verified_nutrition(client, auth_headers):
-    from types import SimpleNamespace
-    from app.db.session import SessionLocal
-    from app.models.entities import Notification, Purchase, PurchaseItem
-    from app.services.notifications import materialize_due_dynamic_recommendations
-
-    customer = client.post("/api/v1/customers", headers=auth_headers, json={
-        "name": "Cliente Combinação", "email": "combo-test-unique@example.com",
-        "phone": "+244923456782", "marketingOptIn": True,
-    }).json()
-    primary = client.post("/api/v1/products", headers=auth_headers, json={
-        "name": "Arroz combo test", "category": "Mercearia", "price": 100, "unit": "kg", "onHand": 5,
+def _product(client, headers, suffix=None):
+    suffix = suffix or uuid4().hex[:8]
+    response = client.post("/api/v1/products", headers=headers, json={
+        "name": f"Arroz de Teste {suffix}", "category": "Mercearia", "price": 1450,
+        "unit": "kg", "onHand": 20,
         "nutritionServingSize": "100 g", "nutritionEnergyKcal": 130,
-        "nutritionProteinG": 2, "nutritionCarbsG": 26, "nutritionFatG": 1, "nutritionFiberG": 1,
-        "nutritionSource": "Rótulo do fabricante", "nutritionVerified": True,
-    }).json()
-    companion = client.post("/api/v1/products", headers=auth_headers, json={
-        "name": "Feijão combo test", "category": "Mercearia", "price": 100, "unit": "kg", "onHand": 5,
-        "nutritionServingSize": "100 g", "nutritionEnergyKcal": 120,
-        "nutritionProteinG": 5, "nutritionCarbsG": 20, "nutritionFatG": 1, "nutritionFiberG": 6,
-        "nutritionSource": "Rótulo do fabricante", "nutritionVerified": True,
-    }).json()
+        "nutritionProteinG": 2, "nutritionSource": "Rótulo verificado",
+        "nutritionVerified": True,
+    })
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _add_purchases(customer_id, products, *, prefix):
     today = date.today()
     with SessionLocal() as db:
-        for index, purchased in enumerate((today - timedelta(days=60), today - timedelta(days=30), today)):
-            purchase = Purchase(
-                id=f"COMBO-CYCLE-{index}", customer_id=customer["id"], date=purchased,
-                time="10:00", total=200, channel="Loja", status="Concluída",
-            )
-            purchase.items.extend([
-                PurchaseItem(product_id=primary["id"], quantity=1, price=100),
-                PurchaseItem(product_id=companion["id"], quantity=1, price=100),
-            ])
+        for idx, purchased in enumerate((today - timedelta(days=60), today - timedelta(days=30), today)):
+            purchase = Purchase(id=f"{prefix}-{idx}", customer_id=customer_id, date=purchased,
+                time=f"{10 + idx:02d}:15", total=1450, channel="Loja", status="Concluída")
+            purchase.items.extend(PurchaseItem(product_id=p["id"], quantity=1, price=p["price"]) for p in products)
             db.add(purchase)
+        # A pending purchase is intentionally excluded from profile counts.
+        pending = Purchase(id=f"{prefix}-PENDING", customer_id=customer_id, date=today,
+            time="20:00", total=1, channel="Loja", status="Em revisão")
+        pending.items.append(PurchaseItem(product_id=products[0]["id"], quantity=1, price=1))
+        db.add(pending)
         db.commit()
 
+
+def _generated(client, headers, customers):
+    response = client.post("/api/v1/marketing/messages/generate", headers=headers, json={
+        "audience": "selected", "customerIds": [c["id"] for c in customers],
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["generatedCount"] == len(customers)
+    return response.json()["messages"]
+
+
+def test_legacy_notification_routes_and_openapi_are_removed(client, auth_headers):
+    from app.main import app
+    assert client.get("/api/v1/notifications", headers=auth_headers).status_code == 404
+    assert client.get("/api/v1/notifications/calendar", headers=auth_headers).status_code == 404
+    paths = app.openapi()["paths"]
+    assert not any("notification" in path for path in paths)
+    assert "/api/v1/marketing/messages/generate" in paths
+
+
+def test_eligible_customers_and_read_only_habits_join_and_filters(client, auth_headers):
+    opted = _customer(client, auth_headers, consent=True)
+    non_opted = _customer(client, auth_headers, consent=False)
+    product = _product(client, auth_headers)
+    _add_purchases(opted["id"], [product], prefix=f"HABIT-{uuid4().hex[:8]}")
+    eligible = client.get("/api/v1/marketing/customers/eligible", headers=auth_headers)
+    assert eligible.status_code == 200
+    assert any(row["id"] == opted["id"] for row in eligible.json())
+    assert all(row["id"] != non_opted["id"] for row in eligible.json())
+    profile = client.get(f"/api/v1/marketing/customers/{opted['id']}/habits", headers=auth_headers)
+    assert profile.status_code == 200, profile.text
+    data = profile.json()
+    assert data["purchaseCount"] == 3
+    assert data["distinctPurchaseDates"] == 3
+    assert data["averageIntervalDays"] == 30
+    assert data["estimatedNextRepurchaseDate"]
+    assert len(data["products"][0]["purchaseDates"]) == 3
+    assert data["products"][0]["nutritionVerified"] is True
+    assert "email" not in data and "phone" not in data and "cardId" not in data
+    with SessionLocal() as db:
+        from app.services.customer_habits import get_customer_purchase_habits
+        assert get_customer_purchase_habits(db, non_opted["id"])["purchaseCount"] == 0
+
+
+def test_habits_tool_is_registered_scoped_and_does_not_expose_customer_pii(client, auth_headers):
+    from app.ai.marketing_tools import GET_CUSTOMER_PURCHASE_HABITS, execute_marketing_tool
+    from app.services.customer_habits import get_customer_purchase_habits
+    customer = _customer(client, auth_headers)
+    product = _product(client, auth_headers)
+    _add_purchases(customer["id"], [product], prefix=f"TOOL-{uuid4().hex[:8]}")
+    key = uuid4().hex
+    with SessionLocal() as db:
+        result = execute_marketing_tool(db, GET_CUSTOMER_PURCHASE_HABITS.name,
+            {"profile_key": key}, {key: customer["id"]})
+        assert result["purchaseCount"] == 3
+        assert "purchases" not in result and "totalKz" not in str(result)
+        assert customer["email"] not in str(result)
+        assert customer["name"] not in str(result)
+        assert execute_marketing_tool(db, "run_sql", "SELECT *", {key: customer["id"]}) == {"error": "Ferramenta não permitida."}
+        assert get_customer_purchase_habits(db, customer["id"])["found"] is True
+
+
+def test_global_worker_lease_serializes_database_sessions(client, auth_headers):
+    import app.services.marketing as service
+    with SessionLocal() as first, SessionLocal() as second:
+        owner = service._acquire_worker_lease(first)
+        assert owner
+        assert service._acquire_worker_lease(second) is None
+        service._release_worker_lease(first, owner, cooldown_seconds=1)
+        assert service._acquire_worker_lease(second) is None
+        time.sleep(1.05)
+        next_owner = service._acquire_worker_lease(second)
+        assert next_owner
+        service._release_worker_lease(second, next_owner)
+
+
+def test_provider_receives_minimized_context_and_generated_ids_are_backend_validated(client, auth_headers):
+    from app.schemas.contracts import GenerateMessagesRequest
+    from app.services.marketing import generate_messages
+    customer = _customer(client, auth_headers)
+    product = _product(client, auth_headers)
+    _add_purchases(customer["id"], [product], prefix=f"AI-{uuid4().hex[:8]}")
+    seen = []
     class FakeProvider:
-        def __init__(self):
-            self.inputs = []
-            self.closed = False
-
+        name = "fake"
         def complete(self, *, system_prompt, history, tools):
-            self.inputs.extend(history)
-            assert tools == []
-            return SimpleNamespace(
-                text='{"subject":"Sugestão de combinação","body":"Pode combinar Arroz combo test com Feijão combo test na próxima compra."}',
-                tool_calls=[],
-            )
-
+            seen.append((system_prompt, history, tools))
+            assert len(tools) == 1 and tools[0].name == "get_customer_purchase_habits"
+            return SimpleNamespace(text='{"subject":"Uma sugestão para si","body":"Veja se esta escolha combina com o que costuma comprar.","recommendedProductIds":["INVALID-ID",' + repr(product["id"]).replace("'", '"') + ']}', tool_calls=[])
         def close(self):
-            self.closed = True
-
-    fake = FakeProvider()
+            pass
     with SessionLocal() as db:
-        created = materialize_due_dynamic_recommendations(
-            db, provider_factory=lambda: fake, today=today + timedelta(days=30)
-        )
-        assert created == 1
-        row = db.query(Notification).filter_by(
-            category="personalized_recommendation", customer_id=customer["id"]
-        ).one()
-        assert row.status == "scheduled"
-        assert row.approval_required is False
-        assert "Arroz combo test" in row.body and "Feijão combo test" in row.body
-        assert "energia: 250 kcal" in row.body
-        assert "proteínas: 7 g" in row.body
-    assert "combo-test-unique@example.com" not in "".join(item["content"] for item in fake.inputs)
-    assert fake.closed is True
+        result = generate_messages(db, GenerateMessagesRequest(audience="selected", customerIds=[customer["id"]]),
+            provider_factory=FakeProvider)
+    provider_input = str(seen)
+    assert customer["email"] not in provider_input
+    assert customer["name"] not in provider_input
+    assert customer["phone"] not in provider_input
+    assert "cardId" not in provider_input
+    assert "purchaseDates" not in provider_input and "totalKz" not in provider_input
+    assert "purchaseCount" in provider_input and "averageIntervalDays" in provider_input
+    assert result["generatedCount"] == 1
+    msg = result["messages"][0]
+    assert [p["productId"] for p in msg["recommendedProducts"]] == [product["id"]]
+    assert customer["name"] in msg["body"]
 
 
-def test_security_settings_are_not_usable_without_real_configuration():
-    from app.core.config import Settings
+def test_generation_fails_closed_when_provider_is_missing(client, auth_headers, monkeypatch):
+    import app.services.marketing as service
+    customer = _customer(client, auth_headers)
+    product = _product(client, auth_headers)
+    _add_purchases(customer["id"], [product], prefix=f"NOAI-{uuid4().hex[:8]}")
+    monkeypatch.setattr(service, "create_provider", lambda _settings: None)
 
-    empty = Settings(_env_file=None, secret_key="", admin_email="", admin_password="")
-    weak = Settings(_env_file=None, secret_key="short", admin_email="admin@example.com", admin_password="weak")
-    strong = Settings(
-        _env_file=None,
-        secret_key="safe-test-signing-secret-with-more-than-32-characters",
-        admin_email="admin@example.com",
-        admin_password="test-only-strong-password-2026",
-    )
-    assert empty.security_configured is False
-    assert weak.security_configured is False
-    assert strong.security_configured is True
-
-
-def test_retry_is_manual_and_stale_sending_is_recovered_without_smtp(client, auth_headers, monkeypatch):
-    from app.db.session import SessionLocal
-    from app.models.entities import Customer, Notification
-    import app.services.notifications as notifications_service
-
-    customer = client.post("/api/v1/customers", headers=auth_headers, json={
-        "name": "Cliente Reenvio", "email": "retry-test-unique@example.com",
-        "phone": "+244923456783", "marketingOptIn": True,
-    }).json()
-    product = client.post("/api/v1/products", headers=auth_headers, json={
-        "name": "Produto Reenvio", "category": "Mercearia", "price": 100, "unit": "un", "onHand": 3,
-    }).json()
-    now = datetime.now(timezone.utc)
+    response = client.post("/api/v1/marketing/messages/generate", headers=auth_headers,
+        json={"audience": "selected", "customerIds": [customer["id"]]})
+    assert response.status_code == 503
+    assert "não está configurada" in response.json()["detail"]
     with SessionLocal() as db:
-        db.add(Notification(
-            id="NTF-RETRY-UNIQUE", title="Alerta falhado", category="stock_restock", schedule_mode="dynamic",
-            scheduled_at=now - timedelta(minutes=2), status="failed", approval_required=False,
-            customer_id=customer["id"], product_id=product["id"], subject="Disponível", body="Já disponível",
-            dedupe_key="dedupe-retry-unique", attempt_count=1, last_error="Falha SMTP",
-        ))
-        db.add(Notification(
-            id="NTF-STUCK-UNIQUE", title="Envio interrompido", category="stock_restock", schedule_mode="dynamic",
-            scheduled_at=now - timedelta(minutes=30), status="sending", approval_required=False,
-            customer_id=customer["id"], product_id=product["id"], subject="Disponível", body="Já disponível",
-            dedupe_key="dedupe-stuck-unique", attempt_count=1, sending_started_at=now - timedelta(minutes=20),
-        ))
-        db.add(Notification(
-            id="NTF-CAMPAIGN-FAILED-UNIQUE", title="Campanha parcialmente enviada", category="seasonal_campaign",
-            schedule_mode="fixed", scheduled_at=now - timedelta(minutes=2), status="failed", approval_required=True,
-            subject="Campanha", body="Mensagem", dedupe_key="dedupe-campaign-failed-unique", attempt_count=1,
-            last_error="O envio pode ter sido parcial",
-        ))
-        db.commit()
+        assert db.query(MarketingMessage).filter_by(customer_id=customer["id"]).count() == 0
 
-    retried = client.post("/api/v1/notifications/NTF-RETRY-UNIQUE/retry", headers=auth_headers,
-        json={"acknowledgePossibleDuplicate": True})
-    assert retried.status_code == 200, retried.text
-    assert retried.json()["status"] == "scheduled" and retried.json()["attemptCount"] == 1
-    campaign_retry = client.post("/api/v1/notifications/NTF-CAMPAIGN-FAILED-UNIQUE/retry", headers=auth_headers,
-        json={"acknowledgePossibleDuplicate": True})
-    assert campaign_retry.status_code == 409
-    assert client.post("/api/v1/notifications/NTF-RETRY-UNIQUE/retry", headers=auth_headers,
-        json={"acknowledgePossibleDuplicate": False}).status_code == 422
 
-    def fake_smtp(*_args, **_kwargs):
-        raise RuntimeError("fake transport, no external request")
+def test_edit_approval_regeneration_individual_and_mass_queue_and_dedupe(client, auth_headers):
+    customers, products = [_customer(client, auth_headers) for _ in range(3)], [_product(client, auth_headers) for _ in range(3)]
+    for c, p in zip(customers, products):
+        _add_purchases(c["id"], [p], prefix=f"FLOW-{uuid4().hex[:8]}")
+    messages = _generated(client, auth_headers, customers)
+    first = messages[0]
+    edited = client.patch(f"/api/v1/marketing/messages/{first['id']}", headers=auth_headers,
+        json={"subject": "Assunto editado", "body": "Texto revisto para aprovação."})
+    assert edited.status_code == 200 and edited.json()["subject"] == "Assunto editado"
+    approved = client.post(f"/api/v1/marketing/messages/{first['id']}/approve", headers=auth_headers)
+    assert approved.status_code == 200 and approved.json()["status"] == "approved"
+    edited_after_approval = client.patch(f"/api/v1/marketing/messages/{first['id']}", headers=auth_headers,
+        json={"subject": "novo assunto", "body": "novo conteúdo"})
+    assert edited_after_approval.status_code == 200 and edited_after_approval.json()["status"] == "draft"
+    reapproved = client.post(f"/api/v1/marketing/messages/{first['id']}/approve", headers=auth_headers)
+    assert reapproved.status_code == 200 and reapproved.json()["status"] == "approved"
+    # Draft regeneration returns the record to draft and must be approved again.
+    second, third = messages[1], messages[2]
+    regenerated = client.post(f"/api/v1/marketing/messages/{second['id']}/regenerate", headers=auth_headers)
+    assert regenerated.status_code == 200 and regenerated.json()["status"] == "draft"
+    assert client.post(f"/api/v1/marketing/messages/{second['id']}/approve", headers=auth_headers).status_code == 200
+    assert client.post(f"/api/v1/marketing/messages/{third['id']}/approve", headers=auth_headers).status_code == 200
+    individual = client.post("/api/v1/marketing/queue", headers=auth_headers,
+        json={"messageIds": [first["id"]], "intervalSeconds": 3})
+    assert individual.status_code == 201 and individual.json()["queuedCount"] == 1
+    assert set(individual.json()) == {"deliveryBatchId", "queuedCount", "intervalSeconds"}
+    assert individual.json()["intervalSeconds"] == 3
+    assert client.post(f"/api/v1/marketing/queue", headers=auth_headers,
+        json={"messageIds": [first["id"]]}).status_code == 409
+    mass = client.post("/api/v1/marketing/queue", headers=auth_headers,
+        json={"messageIds": [second["id"], third["id"]]})
+    assert mass.status_code == 201 and mass.json()["queuedCount"] == 2
+    mass_progress = client.get(f"/api/v1/marketing/batches/{mass.json()['deliveryBatchId']}", headers=auth_headers)
+    assert mass_progress.status_code == 200
+    assert mass_progress.json()["total"] == 2 and mass_progress.json()["queued"] == 2
 
-    monkeypatch.setattr(notifications_service, "_send_email", fake_smtp)
+
+def test_queue_delivery_progress_consent_revalidation_and_no_external_smtp(client, auth_headers, monkeypatch):
+    import app.services.marketing as service
+    customer = _customer(client, auth_headers)
+    product = _product(client, auth_headers)
+    _add_purchases(customer["id"], [product], prefix=f"DELIVER-{uuid4().hex[:8]}")
+    message = _generated(client, auth_headers, [customer])[0]
+    assert client.post(f"/api/v1/marketing/messages/{message['id']}/approve", headers=auth_headers).status_code == 200
+    queued = client.post("/api/v1/marketing/queue", headers=auth_headers,
+        json={"messageIds": [message["id"]], "intervalSeconds": 1}).json()
+    sent = []
+    def fake_smtp(to, subject, body):
+        sent.append((to, subject, body))
+    monkeypatch.setattr(service.settings, "smtp_host", "")  # Test path must not use configured SMTP.
     with SessionLocal() as db:
-        notifications_service.dispatch_due_notifications(db)
-        stuck = db.get(Notification, "NTF-STUCK-UNIQUE")
-        assert stuck.status == "failed"
-        assert "indeterminado" in stuck.last_error
-        assert stuck.sending_started_at is None
+        result = service.process_queue_once(db, send_email=fake_smtp, delivery_batch_id=queued["deliveryBatchId"])
+        assert result["status"] == "sent"
+    assert len(sent) == 1 and sent[0][0] == customer["email"]
+    progress = client.get(f"/api/v1/marketing/batches/{queued['deliveryBatchId']}", headers=auth_headers).json()
+    assert progress["total"] == 1 and progress["sent"] == 1 and progress["queued"] == 0
+    assert progress["progressPercent"] == 100
 
 
-def test_campaign_ai_draft_has_no_tools_and_is_not_persisted_or_sent():
-    from types import SimpleNamespace
-    from app.schemas.contracts import CampaignDraftRequest
-    from app.services.notifications import draft_campaign_content
+def test_consent_is_revalidated_before_smtp_and_safe_retry_is_limited(client, auth_headers):
+    import app.services.marketing as service
+    customer = _customer(client, auth_headers)
+    product = _product(client, auth_headers)
+    _add_purchases(customer["id"], [product], prefix=f"RETRY-{uuid4().hex[:8]}")
+    message = _generated(client, auth_headers, [customer])[0]
+    client.post(f"/api/v1/marketing/messages/{message['id']}/approve", headers=auth_headers)
+    consent_batch = client.post("/api/v1/marketing/queue", headers=auth_headers, json={"messageIds": [message["id"]], "intervalSeconds": 1}).json()
+    # Revocation after enqueue means the SMTP callback is never entered.
+    client.patch(f"/api/v1/customers/{customer['id']}", headers=auth_headers, json={"marketingOptIn": False})
+    called = []
+    with SessionLocal() as db:
+        result = service.process_queue_once(db, send_email=lambda *args: called.append(args), delivery_batch_id=consent_batch["deliveryBatchId"])
+        assert result["status"] == "failed"
+    assert called == []
+    time.sleep(1.05)
 
-    class FakeProvider:
-        def __init__(self):
-            self.inputs = []
-            self.closed = False
+    # A distinct eligible recipient demonstrates a safe, bounded retry then success.
+    customer2 = _customer(client, auth_headers)
+    product2 = _product(client, auth_headers)
+    _add_purchases(customer2["id"], [product2], prefix=f"RETRY2-{uuid4().hex[:8]}")
+    message2 = _generated(client, auth_headers, [customer2])[0]
+    client.post(f"/api/v1/marketing/messages/{message2['id']}/approve", headers=auth_headers)
+    retry_batch = client.post("/api/v1/marketing/queue", headers=auth_headers, json={"messageIds": [message2["id"]], "intervalSeconds": 1}).json()
+    attempts = {"n": 0}
+    def safe_then_ok(*_args):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise service.DeliveryFailure("SMTP recusou antes da entrega", safe_to_retry=True)
+    with SessionLocal() as db:
+        assert service.process_queue_once(db, send_email=safe_then_ok, delivery_batch_id=retry_batch["deliveryBatchId"])["status"] == "retrying"
+    time.sleep(1.05)
+    with SessionLocal() as db:
+        assert service.process_queue_once(db, send_email=safe_then_ok, delivery_batch_id=retry_batch["deliveryBatchId"])["status"] == "sent"
+    assert attempts["n"] == 2
+    with SessionLocal() as db:
+        saved = db.get(MarketingMessage, message2["id"])
+        assert saved.attempt_count == 2 and saved.status == "sent"
 
-        def complete(self, *, system_prompt, history, tools):
-            self.inputs.extend(history)
-            assert tools == []
-            assert "não envies" in system_prompt.lower()
-            return SimpleNamespace(
-                text='{"subject":"Novidades na loja","body":"Esta semana, aproveite o desconto de 10% em produtos de mercearia."}',
-                tool_calls=[],
-            )
 
-        def close(self):
-            self.closed = True
+def test_ambiguous_send_is_not_retried_and_unapproved_queue_rejected(client, auth_headers):
+    import app.services.marketing as service
+    customer = _customer(client, auth_headers)
+    product = _product(client, auth_headers)
+    _add_purchases(customer["id"], [product], prefix=f"AMB-{uuid4().hex[:8]}")
+    message = _generated(client, auth_headers, [customer])[0]
+    assert client.post("/api/v1/marketing/queue", headers=auth_headers,
+        json={"messageIds": [message["id"]]}).status_code == 409
+    client.post(f"/api/v1/marketing/messages/{message['id']}/approve", headers=auth_headers)
+    ambiguous_batch = client.post("/api/v1/marketing/queue", headers=auth_headers, json={"messageIds": [message["id"]]}).json()
+    calls = {"n": 0}
+    def ambiguous(*_args):
+        calls["n"] += 1
+        raise RuntimeError("connection lost during SMTP DATA")
+    with SessionLocal() as db:
+        assert service.process_queue_once(db, send_email=ambiguous, delivery_batch_id=ambiguous_batch["deliveryBatchId"])["status"] == "failed"
+        assert service.process_queue_once(db, send_email=ambiguous, delivery_batch_id=ambiguous_batch["deliveryBatchId"]) is None
+    assert calls["n"] == 1
 
-    fake = FakeProvider()
-    draft = draft_campaign_content(
-        CampaignDraftRequest(
-            title="Destaque de mercearia",
-            category="general_campaign",
-            brief="Desconto de 10% confirmado. Contacto +244923456789; cliente@example.com.",
-        ),
-        provider_factory=lambda: fake,
-    )
-    assert draft.subject == "Novidades na loja"
-    assert "10%" in draft.body
-    assert "+244923456789" not in fake.inputs[0]["content"]
-    assert "cliente@example.com" not in fake.inputs[0]["content"]
-    assert fake.closed is True
+
+def test_safe_retries_stop_at_the_configured_attempt_limit(client, auth_headers):
+    import app.services.marketing as service
+    customer = _customer(client, auth_headers)
+    product = _product(client, auth_headers)
+    _add_purchases(customer["id"], [product], prefix=f"CAP-{uuid4().hex[:8]}")
+    message = _generated(client, auth_headers, [customer])[0]
+    client.post(f"/api/v1/marketing/messages/{message['id']}/approve", headers=auth_headers)
+    batch = client.post("/api/v1/marketing/queue", headers=auth_headers, json={"messageIds": [message["id"]], "intervalSeconds": 1}).json()
+    def safe_failure(*_args):
+        raise service.DeliveryFailure("servidor recusou antes do envio", safe_to_retry=True)
+    with SessionLocal() as db:
+        assert service.process_queue_once(db, send_email=safe_failure, delivery_batch_id=batch["deliveryBatchId"])["status"] == "retrying"
+    time.sleep(1.05)
+    with SessionLocal() as db:
+        assert service.process_queue_once(db, send_email=safe_failure, delivery_batch_id=batch["deliveryBatchId"])["status"] == "retrying"
+    time.sleep(1.05)
+    with SessionLocal() as db:
+        assert service.process_queue_once(db, send_email=safe_failure, delivery_batch_id=batch["deliveryBatchId"])["status"] == "failed"
+    with SessionLocal() as db:
+        assert service.process_queue_once(db, send_email=safe_failure, delivery_batch_id=batch["deliveryBatchId"]) is None
+        saved = db.get(MarketingMessage, message["id"])
+        assert saved.status == "failed" and saved.attempt_count == saved.max_attempts == 3

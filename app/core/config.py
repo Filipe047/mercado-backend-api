@@ -27,8 +27,10 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_from: str = ""
     smtp_timeout_seconds: int = Field(default=20, ge=1, le=120)
-    notification_scheduler_enabled: bool = False
-    notification_scheduler_interval_seconds: int = Field(default=60, ge=10, le=3600)
+    marketing_worker_enabled: bool = False
+    marketing_default_interval_seconds: int = Field(default=60, ge=1, le=3600)
+    marketing_worker_poll_seconds: int = Field(default=2, ge=1, le=60)
+    marketing_max_attempts: int = Field(default=3, ge=1, le=10)
     anthropic_version: str = "2026-10-21"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")

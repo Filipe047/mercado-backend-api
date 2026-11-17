@@ -1774,14 +1774,13 @@
         ]
       }
     },
-    "/api/v1/notifications": {
+    "/api/v1/marketing/customers/eligible": {
       "get": {
         "tags": [
-          "Notificações",
-          "Produtos"
+          "Mensagens Inteligentes"
         ],
-        "summary": "Notifications",
-        "operationId": "notifications_api_v1_notifications_get",
+        "summary": "Customers Eligible",
+        "operationId": "customers_eligible_api_v1_marketing_customers_eligible_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1789,10 +1788,10 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/NotificationOut"
+                    "$ref": "#/components/schemas/EligibleCustomer"
                   },
                   "type": "array",
-                  "title": "Response Notifications Api V1 Notifications Get"
+                  "title": "Response Customers Eligible Api V1 Marketing Customers Eligible Get"
                 }
               }
             }
@@ -1805,14 +1804,13 @@
         ]
       }
     },
-    "/api/v1/notifications/calendar": {
+    "/api/v1/marketing/customers/{customerId}/habits": {
       "get": {
         "tags": [
-          "Notificações",
-          "Produtos"
+          "Mensagens Inteligentes"
         ],
-        "summary": "Notification Calendar",
-        "operationId": "notification_calendar_api_v1_notifications_calendar_get",
+        "summary": "Customer Habits",
+        "operationId": "customer_habits_api_v1_marketing_customers__customerId__habits_get",
         "security": [
           {
             "HTTPBearer": []
@@ -1820,23 +1818,12 @@
         ],
         "parameters": [
           {
-            "name": "startDate",
-            "in": "query",
+            "name": "customerId",
+            "in": "path",
             "required": true,
             "schema": {
               "type": "string",
-              "format": "date",
-              "title": "Startdate"
-            }
-          },
-          {
-            "name": "endDate",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "date",
-              "title": "Enddate"
+              "title": "Customerid"
             }
           }
         ],
@@ -1846,11 +1833,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/NotificationOut"
-                  },
-                  "title": "Response Notification Calendar Api V1 Notifications Calendar Get"
+                  "$ref": "#/components/schemas/CustomerHabitsOut"
                 }
               }
             }
@@ -1868,19 +1851,281 @@
         }
       }
     },
-    "/api/v1/notifications/campaigns": {
+    "/api/v1/marketing/messages/generate": {
       "post": {
         "tags": [
-          "Notificações",
-          "Produtos"
+          "Mensagens Inteligentes"
         ],
-        "summary": "Campaign",
-        "operationId": "campaign_api_v1_notifications_campaigns_post",
+        "summary": "Generate Messages",
+        "operationId": "generate_messages_api_v1_marketing_messages_generate_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CampaignCreate"
+                "$ref": "#/components/schemas/GenerateMessagesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerateMessagesResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/marketing/messages": {
+      "get": {
+        "tags": [
+          "Mensagens Inteligentes"
+        ],
+        "summary": "Messages",
+        "operationId": "messages_api_v1_marketing_messages_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "draft",
+                    "approved",
+                    "queued",
+                    "sending",
+                    "sent",
+                    "failed"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MarketingMessageOut"
+                  },
+                  "title": "Response Messages Api V1 Marketing Messages Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/marketing/messages/{id}": {
+      "patch": {
+        "tags": [
+          "Mensagens Inteligentes"
+        ],
+        "summary": "Edit Message",
+        "operationId": "edit_message_api_v1_marketing_messages__id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarketingMessageEdit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketingMessageOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/marketing/messages/{id}/approve": {
+      "post": {
+        "tags": [
+          "Mensagens Inteligentes"
+        ],
+        "summary": "Approve Message",
+        "operationId": "approve_message_api_v1_marketing_messages__id__approve_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketingMessageOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/marketing/messages/{id}/regenerate": {
+      "post": {
+        "tags": [
+          "Mensagens Inteligentes"
+        ],
+        "summary": "Regenerate Message",
+        "operationId": "regenerate_message_api_v1_marketing_messages__id__regenerate_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketingMessageOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/marketing/queue": {
+      "post": {
+        "tags": [
+          "Mensagens Inteligentes"
+        ],
+        "summary": "Queue Messages",
+        "operationId": "queue_messages_api_v1_marketing_queue_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarketingQueueRequest"
               }
             }
           },
@@ -1892,7 +2137,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/NotificationOut"
+                  "$ref": "#/components/schemas/MarketingQueueResult"
                 }
               }
             }
@@ -1915,41 +2160,24 @@
         ]
       }
     },
-    "/api/v1/notifications/campaigns/draft": {
-      "post": {
+    "/api/v1/marketing/batches": {
+      "get": {
         "tags": [
-          "Notificações",
-          "Produtos"
+          "Mensagens Inteligentes"
         ],
-        "summary": "Campaign Draft",
-        "operationId": "campaign_draft_api_v1_notifications_campaigns_draft_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CampaignDraftRequest"
-              }
-            }
-          },
-          "required": true
-        },
+        "summary": "Batches",
+        "operationId": "batches_api_v1_marketing_batches_get",
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CampaignDraftOut"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "items": {
+                    "$ref": "#/components/schemas/MarketingBatchProgress"
+                  },
+                  "type": "array",
+                  "title": "Response Batches Api V1 Marketing Batches Get"
                 }
               }
             }
@@ -1962,14 +2190,13 @@
         ]
       }
     },
-    "/api/v1/notifications/{notification_id}/approve": {
-      "post": {
+    "/api/v1/marketing/batches/{batchId}": {
+      "get": {
         "tags": [
-          "Notificações",
-          "Produtos"
+          "Mensagens Inteligentes"
         ],
-        "summary": "Approve",
-        "operationId": "approve_api_v1_notifications__notification_id__approve_post",
+        "summary": "Batch",
+        "operationId": "batch_api_v1_marketing_batches__batchId__get",
         "security": [
           {
             "HTTPBearer": []
@@ -1977,12 +2204,12 @@
         ],
         "parameters": [
           {
-            "name": "notification_id",
+            "name": "batchId",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
-              "title": "Notification Id"
+              "title": "Batchid"
             }
           }
         ],
@@ -1992,113 +2219,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/NotificationOut"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/notifications/{notification_id}/reject": {
-      "post": {
-        "tags": [
-          "Notificações",
-          "Produtos"
-        ],
-        "summary": "Reject",
-        "operationId": "reject_api_v1_notifications__notification_id__reject_post",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "notification_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Notification Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NotificationOut"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/notifications/{notification_id}/retry": {
-      "post": {
-        "tags": [
-          "Notificações",
-          "Produtos"
-        ],
-        "summary": "Retry",
-        "operationId": "retry_api_v1_notifications__notification_id__retry_post",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "notification_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Notification Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/NotificationRetryRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NotificationOut"
+                  "$ref": "#/components/schemas/MarketingBatchProgress"
                 }
               }
             }
@@ -2304,113 +2425,6 @@
         ],
         "title": "BarcodeOut"
       },
-      "CampaignCreate": {
-        "properties": {
-          "title": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Title"
-          },
-          "category": {
-            "type": "string",
-            "enum": [
-              "general_campaign",
-              "seasonal_campaign",
-              "extraordinary"
-            ],
-            "title": "Category"
-          },
-          "scheduleMode": {
-            "type": "string",
-            "const": "fixed",
-            "title": "Schedulemode"
-          },
-          "scheduledAt": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Scheduledat"
-          },
-          "subject": {
-            "type": "string",
-            "maxLength": 240,
-            "minLength": 1,
-            "title": "Subject"
-          },
-          "body": {
-            "type": "string",
-            "maxLength": 10000,
-            "minLength": 1,
-            "title": "Body"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "title",
-          "category",
-          "scheduleMode",
-          "scheduledAt",
-          "subject",
-          "body"
-        ],
-        "title": "CampaignCreate"
-      },
-      "CampaignDraftOut": {
-        "properties": {
-          "subject": {
-            "type": "string",
-            "maxLength": 240,
-            "minLength": 2,
-            "title": "Subject"
-          },
-          "body": {
-            "type": "string",
-            "maxLength": 10000,
-            "minLength": 2,
-            "title": "Body"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "subject",
-          "body"
-        ],
-        "title": "CampaignDraftOut"
-      },
-      "CampaignDraftRequest": {
-        "properties": {
-          "title": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 2,
-            "title": "Title"
-          },
-          "category": {
-            "type": "string",
-            "enum": [
-              "general_campaign",
-              "seasonal_campaign",
-              "extraordinary"
-            ],
-            "title": "Category"
-          },
-          "brief": {
-            "type": "string",
-            "maxLength": 1000,
-            "title": "Brief",
-            "default": ""
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "title",
-          "category"
-        ],
-        "title": "CampaignDraftRequest"
-      },
       "CustomerCreate": {
         "properties": {
           "name": {
@@ -2456,6 +2470,125 @@
           "phone"
         ],
         "title": "CustomerCreate"
+      },
+      "CustomerHabitsOut": {
+        "properties": {
+          "found": {
+            "type": "boolean",
+            "title": "Found"
+          },
+          "purchaseCount": {
+            "type": "integer",
+            "title": "Purchasecount"
+          },
+          "distinctPurchaseDates": {
+            "type": "integer",
+            "title": "Distinctpurchasedates",
+            "default": 0
+          },
+          "firstPurchaseDate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Firstpurchasedate"
+          },
+          "lastPurchaseDate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastpurchasedate"
+          },
+          "averageIntervalDays": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Averageintervaldays"
+          },
+          "estimatedNextRepurchaseDate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimatednextrepurchasedate"
+          },
+          "seasonality": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Seasonality"
+          },
+          "usualWeekdays": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Usualweekdays"
+          },
+          "usualPurchaseHours": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Usualpurchasehours"
+          },
+          "products": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Products"
+          },
+          "purchases": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Purchases"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "found",
+          "purchaseCount"
+        ],
+        "title": "CustomerHabitsOut"
       },
       "CustomerOut": {
         "properties": {
@@ -2664,6 +2797,95 @@
         "type": "object",
         "title": "CustomerUpdate"
       },
+      "EligibleCustomer": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "email": {
+            "type": "string",
+            "title": "Email"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "email"
+        ],
+        "title": "EligibleCustomer"
+      },
+      "GenerateMessagesRequest": {
+        "properties": {
+          "audience": {
+            "type": "string",
+            "enum": [
+              "allEligible",
+              "selected"
+            ],
+            "title": "Audience"
+          },
+          "customerIds": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customerids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "audience"
+        ],
+        "title": "GenerateMessagesRequest"
+      },
+      "GenerateMessagesResult": {
+        "properties": {
+          "generationBatchId": {
+            "type": "string",
+            "title": "Generationbatchid"
+          },
+          "generatedCount": {
+            "type": "integer",
+            "title": "Generatedcount"
+          },
+          "skippedCount": {
+            "type": "integer",
+            "title": "Skippedcount"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/MarketingMessageOut"
+            },
+            "type": "array",
+            "title": "Messages"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "generationBatchId",
+          "generatedCount",
+          "skippedCount",
+          "messages"
+        ],
+        "title": "GenerateMessagesResult"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -2728,6 +2950,263 @@
           "admin"
         ],
         "title": "LoginResponse"
+      },
+      "MarketingBatchProgress": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "sending",
+              "sent",
+              "failed"
+            ],
+            "title": "Status"
+          },
+          "intervalSeconds": {
+            "type": "integer",
+            "title": "Intervalseconds"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "sent": {
+            "type": "integer",
+            "title": "Sent"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          },
+          "queued": {
+            "type": "integer",
+            "title": "Queued"
+          },
+          "progressPercent": {
+            "type": "integer",
+            "title": "Progresspercent"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Createdat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "intervalSeconds",
+          "total",
+          "sent",
+          "failed",
+          "queued",
+          "progressPercent",
+          "createdAt"
+        ],
+        "title": "MarketingBatchProgress"
+      },
+      "MarketingMessageEdit": {
+        "properties": {
+          "subject": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Subject"
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 12000,
+            "minLength": 1,
+            "title": "Body"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "subject",
+          "body"
+        ],
+        "title": "MarketingMessageEdit"
+      },
+      "MarketingMessageOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "customerId": {
+            "type": "string",
+            "title": "Customerid"
+          },
+          "customerName": {
+            "type": "string",
+            "title": "Customername"
+          },
+          "generationBatchId": {
+            "type": "string",
+            "title": "Generationbatchid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "approved",
+              "queued",
+              "sending",
+              "sent",
+              "failed"
+            ],
+            "title": "Status"
+          },
+          "subject": {
+            "type": "string",
+            "title": "Subject"
+          },
+          "body": {
+            "type": "string",
+            "title": "Body"
+          },
+          "recommendedProducts": {
+            "items": {
+              "$ref": "#/components/schemas/RecommendedProduct"
+            },
+            "type": "array",
+            "title": "Recommendedproducts"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "deliveryBatchId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deliverybatchid"
+          },
+          "attemptCount": {
+            "type": "integer",
+            "title": "Attemptcount"
+          },
+          "maxAttempts": {
+            "type": "integer",
+            "title": "Maxattempts"
+          },
+          "lastError": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lasterror"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Createdat"
+          },
+          "sentAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sentat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "customerId",
+          "customerName",
+          "generationBatchId",
+          "status",
+          "subject",
+          "body",
+          "recommendedProducts",
+          "reason",
+          "attemptCount",
+          "maxAttempts",
+          "createdAt"
+        ],
+        "title": "MarketingMessageOut"
+      },
+      "MarketingQueueRequest": {
+        "properties": {
+          "messageIds": {
+            "items": {
+              "type": "string",
+              "maxLength": 48,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Messageids"
+          },
+          "intervalSeconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 3600.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intervalseconds"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "messageIds"
+        ],
+        "title": "MarketingQueueRequest"
+      },
+      "MarketingQueueResult": {
+        "properties": {
+          "deliveryBatchId": {
+            "type": "string",
+            "title": "Deliverybatchid"
+          },
+          "queuedCount": {
+            "type": "integer",
+            "title": "Queuedcount"
+          },
+          "intervalSeconds": {
+            "type": "integer",
+            "title": "Intervalseconds"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "deliveryBatchId",
+          "queuedCount",
+          "intervalSeconds"
+        ],
+        "title": "MarketingQueueResult"
       },
       "MonthlyDemandOut": {
         "properties": {
@@ -2827,150 +3306,6 @@
           "visitorUnits"
         ],
         "title": "MonthlyTotal"
-      },
-      "NotificationOut": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "title": "Id"
-          },
-          "title": {
-            "type": "string",
-            "title": "Title"
-          },
-          "category": {
-            "type": "string",
-            "enum": [
-              "stock_restock",
-              "personalized_recommendation",
-              "general_campaign",
-              "seasonal_campaign",
-              "extraordinary"
-            ],
-            "title": "Category"
-          },
-          "scheduleMode": {
-            "type": "string",
-            "enum": [
-              "fixed",
-              "dynamic"
-            ],
-            "title": "Schedulemode"
-          },
-          "scheduledAt": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Scheduledat"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "pending_approval",
-              "scheduled",
-              "sending",
-              "sent",
-              "failed",
-              "cancelled"
-            ],
-            "title": "Status"
-          },
-          "approvalRequired": {
-            "type": "boolean",
-            "title": "Approvalrequired"
-          },
-          "customerId": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Customerid"
-          },
-          "productId": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Productid"
-          },
-          "subject": {
-            "type": "string",
-            "title": "Subject"
-          },
-          "body": {
-            "type": "string",
-            "title": "Body"
-          },
-          "createdAt": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Createdat"
-          },
-          "triggerDescription": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Triggerdescription"
-          },
-          "attemptCount": {
-            "type": "integer",
-            "title": "Attemptcount",
-            "default": 0
-          },
-          "lastError": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Lasterror"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "id",
-          "title",
-          "category",
-          "scheduleMode",
-          "scheduledAt",
-          "status",
-          "approvalRequired",
-          "subject",
-          "body",
-          "createdAt"
-        ],
-        "title": "NotificationOut"
-      },
-      "NotificationRetryRequest": {
-        "properties": {
-          "acknowledgePossibleDuplicate": {
-            "type": "boolean",
-            "const": true,
-            "title": "Acknowledgepossibleduplicate"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "acknowledgePossibleDuplicate"
-        ],
-        "title": "NotificationRetryRequest"
       },
       "ProductCreate": {
         "properties": {
@@ -3814,6 +4149,111 @@
           "status"
         ],
         "title": "PurchaseOut"
+      },
+      "RecommendedProduct": {
+        "properties": {
+          "productId": {
+            "type": "string",
+            "title": "Productid"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "priceKz": {
+            "type": "number",
+            "title": "Pricekz"
+          },
+          "nutritionVerified": {
+            "type": "boolean",
+            "title": "Nutritionverified"
+          },
+          "nutritionServingSize": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nutritionservingsize"
+          },
+          "energyKcal": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Energykcal"
+          },
+          "proteinG": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proteing"
+          },
+          "carbsG": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Carbsg"
+          },
+          "fatG": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fatg"
+          },
+          "fiberG": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fiberg"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "productId",
+          "name",
+          "category",
+          "unit",
+          "priceKz",
+          "nutritionVerified"
+        ],
+        "title": "RecommendedProduct"
       },
       "StockMovementCreate": {
         "properties": {

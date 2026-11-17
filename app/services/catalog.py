@@ -98,9 +98,6 @@ def update_stock(db: Session, product_id: str, data: StockUpdate) -> StockRecord
         setattr(record, key, value)
     db.commit()
     db.refresh(record)
-    if previous == 0 and record.on_hand > 0:
-        from app.services.notifications import notify_restock_transition
-        notify_restock_transition(db, product_id, f"stock-patch-{uuid4().hex}")
     return record
 
 def list_barcodes(db: Session) -> list[BarcodeRecord]:
@@ -151,7 +148,4 @@ def create_movement(db: Session, data: StockMovementCreate) -> StockMovement:
     db.add(row)
     db.commit()
     db.refresh(row)
-    if previous == 0 and stock.on_hand > 0 and (data.type == "Entrada" or (data.type == "Devolução" and "cliente" in (data.reason or "").casefold())):
-        from app.services.notifications import notify_restock_transition
-        notify_restock_transition(db, product.id, row.id)
     return row

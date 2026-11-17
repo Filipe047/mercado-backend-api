@@ -63,7 +63,7 @@ def create_purchase(db: Session, data: PurchaseCreate) -> Purchase:
         total += line_total
         first_category = first_category or product.category
         lines.append(PurchaseItem(product_id=product.id, quantity=item.quantity, price=unit_price))
-    if customer and customer.status not in {"Ativo", "Novo", "Inativo"}:
+    if customer and customer.status not in {"Ativo", "Novo"}:
         raise HTTPException(422, "Estado do cliente inválido")
 
     purchase = Purchase(id=purchase_id, customer_id=customer.id if customer else None, date=data.date or now.date(), time=data.time or now.strftime("%H:%M"), total=total, channel="Loja", status="Concluída", items=lines)

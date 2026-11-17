@@ -19,7 +19,7 @@ def test_startup_always_seeds_only_categories_when_demo_seed_is_disabled(tmp_pat
     monkeypatch.setattr(main.settings, "secret_key", "test-startup-secret-key-with-at-least-32-characters")
     monkeypatch.setattr(main.settings, "admin_email", "admin@example.test")
     monkeypatch.setattr(main.settings, "admin_password", "test-only-admin-password-123!")
-    monkeypatch.setattr(main.settings, "notification_scheduler_enabled", False)
+    monkeypatch.setattr(main.settings, "marketing_worker_enabled", False)
 
     for _ in range(2):
         with TestClient(main.app):

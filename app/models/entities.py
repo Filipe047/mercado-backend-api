@@ -154,3 +154,56 @@ class Notification(Base):
     last_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
     attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     sending_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+class MarketingGenerationBatch(Base):
+    __tablename__ = "marketing_generation_batches"
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    generated_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    skipped_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+class MarketingDeliveryBatch(Base):
+    __tablename__ = "marketing_delivery_batches"
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued", index=True)
+    interval_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    total: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    __table_args__ = (CheckConstraint("interval_seconds >= 1 AND interval_seconds <= 3600", name="ck_marketing_batch_interval"),)
+
+class MarketingMessage(Base):
+    __tablename__ = "marketing_messages"
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id", ondelete="RESTRICT"), nullable=False, index=True)
+    generation_batch_id: Mapped[str] = mapped_column(ForeignKey("marketing_generation_batches.id", ondelete="RESTRICT"), nullable=False, index=True)
+    delivery_batch_id: Mapped[str | None] = mapped_column(ForeignKey("marketing_delivery_batches.id", ondelete="SET NULL"), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft", index=True)
+    subject: Mapped[str] = mapped_column(String(180), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    recommended_products: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    reason: Mapped[str] = mapped_column(String(1000), nullable=False)
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3, server_default="3")
+    last_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    sending_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (CheckConstraint("attempt_count >= 0 AND max_attempts >= 1", name="ck_marketing_message_attempts"),)
+
+class MarketingQueueItem(Base):
+    __tablename__ = "marketing_queue"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    message_id: Mapped[str] = mapped_column(ForeignKey("marketing_messages.id", ondelete="RESTRICT"), nullable=False, unique=True, index=True)
+    delivery_batch_id: Mapped[str] = mapped_column(ForeignKey("marketing_delivery_batches.id", ondelete="RESTRICT"), nullable=False, index=True)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued", index=True)
+    safe_to_retry: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (UniqueConstraint("delivery_batch_id", "position", name="uq_marketing_queue_order"),)
+
+class MarketingWorkerLease(Base):
+    __tablename__ = "marketing_worker_leases"
+    id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    owner_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
