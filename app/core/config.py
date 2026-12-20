@@ -3,7 +3,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import AliasChoices, Field
 
 class Settings(BaseSettings):
-    app_name: str = "Mercado API"
+    app_name: str = "SmartBuy API"
     api_prefix: str = "/api/v1"
     database_url: str = "sqlite:///./mercado.db"
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     ai_max_tokens: int = Field(default=1200, ge=64, le=8192)
     ai_max_tool_rounds: int = Field(default=4, ge=1, le=5)
     ai_max_tool_calls: int = Field(default=8, ge=1, le=12)
+    assistant_web_search_enabled: bool = False
+    tavily_api_key: str | None = None
+    tavily_base_url: str = "https://api.tavily.com/search"
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_username: str = Field(default="", validation_alias=AliasChoices("SMTP_USER", "SMTP_USERNAME"))

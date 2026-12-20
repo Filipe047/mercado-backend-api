@@ -64,3 +64,102 @@ def test_all_allowlisted_tools_return_serializable_results(client):
             result = execute_tool(db, name, args)
             assert isinstance(result, dict), (name, result)
             assert "error" not in result, (name, result)
+
+
+def test_assistant_returns_database_sources_for_multiple_read_only_queries(client):
+    from app.ai.contracts import ProviderTurn, ToolCall
+    from app.db.session import SessionLocal
+    from app.services.assistant import answer_question
+
+    class FakeProvider:
+        name = "provider-test"
+        def __init__(self): self.calls = 0
+        def complete(self, *, system_prompt, history, tools):
+            self.calls += 1
+            if self.calls == 1:
+                return ProviderTurn(text="", tool_calls=[
+                    ToolCall(id="sales", name="get_sales_summary", arguments='{"period":"last_30_days","segment":"all"}'),
+                    ToolCall(id="stock", name="get_stock_risks", arguments='{"limit":3,"coverage_threshold_days":7}'),
+                ])
+            return ProviderTurn(text="Cruzei vendas concluídas e riscos de stock usando as consultas permitidas.", tool_calls=[])
+        def close(self): pass
+
+    with SessionLocal() as db:
+        response = answer_question(db, "Compare vendas e stock.", provider_override=FakeProvider())
+    assert response["answer"].startswith("Cruzei")
+    assert {source["label"] for source in response["sources"]} == {
+        "Compras e vendas concluídas", "Stock e risco de ruptura",
+    }
+    assert all(source["kind"] == "database" and "url" not in source for source in response["sources"])
+    assert response["webSearchUsed"] is False
+
+
+def test_public_search_is_opt_in_canonical_and_privacy_filtered(client, auth_headers, monkeypatch, request):
+    from types import SimpleNamespace
+    from app.db.session import SessionLocal
+    import app.services.assistant as assistant
+
+    calls = []
+    def fake_search(query, **kwargs):
+        calls.append((query, kwargs))
+        return [{"title": "Práticas de retalho", "url": "https://example.org/retail", "content": "Excerto público geral."}]
+    monkeypatch.setattr(assistant, "search_public_web", fake_search)
+    settings = SimpleNamespace(assistant_web_search_enabled=True, tavily_api_key="test-only-key",
+        tavily_base_url="https://search.example.test", ai_timeout_seconds=2,
+        ai_max_tool_rounds=4, ai_max_tool_calls=8)
+    monkeypatch.setattr(assistant, "get_settings", lambda: settings)
+    customer = client.post("/api/v1/customers", headers=auth_headers, json={
+        "name": "Pessoa Confidencial", "email": "person@example.com", "phone": "+244923456789",
+    }).json()
+    def remove_temporary_customer():
+        from app.models.entities import Customer
+        with SessionLocal() as cleanup_db:
+            temporary = cleanup_db.get(Customer, customer["id"])
+            if temporary:
+                cleanup_db.delete(temporary)
+                cleanup_db.commit()
+    request.addfinalizer(remove_temporary_customer)
+
+    with SessionLocal() as db:
+        blocked = assistant._public_results(db,
+            "Quais boas práticas para previsão de vendas para Pessoa Confidencial?", None, settings)
+        assert blocked == [] and calls == []
+        results = assistant._public_results(db,
+            "Quais boas práticas de gestão de stock em lojas de retalho?", None, settings)
+        assert results and len(calls) == 1
+        outgoing_query = calls[0][0]
+        assert outgoing_query == "retail inventory management best practices"
+        assert customer["name"] not in outgoing_query and customer["email"] not in outgoing_query
+
+    class FakeProvider:
+        name = "provider-test"
+        def complete(self, *, system_prompt, history, tools):
+            assert any("publicGeneralReferences" in item.get("content", "") for item in history)
+            assert customer["email"] not in str(history)
+            return SimpleNamespace(text="Posso resumir boas práticas gerais, sem as confundir com os dados internos.", tool_calls=[])
+        def close(self): pass
+
+    calls.clear()
+    with SessionLocal() as db:
+        response = assistant.answer_question(db, "Quais boas práticas de gestão de stock em lojas de retalho?",
+            provider_override=FakeProvider(), allow_web_search=True)
+    assert len(calls) == 1
+    assert response["webSearchUsed"] is True
+    assert response["sources"] == [{"kind": "web", "label": "Práticas de retalho", "url": "https://example.org/retail"}]
+
+
+def test_assistant_capabilities_are_authenticated_and_disabled_by_default(client, auth_headers):
+    import app.api.assistant as assistant_api
+    from types import SimpleNamespace
+
+    assert client.get("/api/v1/assistant/capabilities").status_code in {401, 403}
+    response = client.get("/api/v1/assistant/capabilities", headers=auth_headers)
+    assert response.status_code == 200
+    assert response.json() == {"publicWebSearchAvailable": False}
+
+    from unittest.mock import patch
+    with patch.object(assistant_api, "get_settings", return_value=SimpleNamespace(
+        assistant_web_search_enabled=True, tavily_api_key="test-only-key")):
+        enabled = client.get("/api/v1/assistant/capabilities", headers=auth_headers)
+    assert enabled.status_code == 200
+    assert enabled.json() == {"publicWebSearchAvailable": True}

@@ -1,6 +1,6 @@
-# Mercado API — FastAPI com tool calling
+# SmartBuy API — FastAPI com tool calling
 
-Backend REST Python/FastAPI alinhado aos contratos camelCase do frontend Angular Mercado. Inclui SQLAlchemy, SQLite para execução local, PostgreSQL via Docker Compose, autenticação Bearer, previsão determinística de stock/vendas, Swagger/OpenAPI e assistente opcional com function calling.
+Backend REST Python/FastAPI alinhado aos contratos camelCase do frontend Angular SmartBuy. Inclui SQLAlchemy, SQLite para execução local, PostgreSQL via Docker Compose, autenticação Bearer, previsão determinística de stock/vendas, Swagger/OpenAPI e assistente opcional com function calling.
 
 **A API cria tabelas vazias por omissão. Não carrega clientes, produtos, compras nem histórico fictício.** Os seeds continuam disponíveis apenas para testes ou demonstrações activadas explicitamente. Uma base que já tenha dados não é apagada quando se muda a configuração.
 
@@ -99,6 +99,7 @@ Content-Type: application/json
 {
   "question": "Quais são os produtos com maior procura este mês?",
   "customerId": null,
+  "allowWebSearch": false,
   "history": [
     {"role": "user", "content": "Resume as compras da última semana."},
     {"role": "assistant", "content": "Foram 12 compras concluídas."}
@@ -106,7 +107,9 @@ Content-Type: application/json
 }
 ```
 
-`history` é opcional e aceita no máximo 12 mensagens anteriores `user`/`assistant`, com até 2.000 caracteres cada. A API usa-as apenas como contexto para aquela chamada; não as persiste no servidor. O Angular guarda as conversas no armazenamento local do navegador e envia o contexto recente quando o utilizador continua a conversa.
+`history` é opcional e aceita no máximo 12 mensagens anteriores `user`/`assistant`, com até 2.000 caracteres cada. A API usa-as apenas como contexto para aquela chamada; não as persiste no servidor. O Angular guarda as conversas no armazenamento local do navegador e envia o contexto recente quando o utilizador continua a conversa. `allowWebSearch` é consentimento pontual, falso por omissão. `GET /api/v1/assistant/capabilities` informa se a pesquisa pública está configurada.
+
+Para activar pesquisa pública, configure `ASSISTANT_WEB_SEARCH_ENABLED=true` e `TAVILY_API_KEY` no backend; `TAVILY_BASE_URL` pode manter o endpoint oficial. A pesquisa só ocorre quando o utilizador também envia `allowWebSearch=true`, a pergunta corresponde a um tópico geral permitido e não contém termos locais/pessoais detectados. A aplicação envia apenas uma consulta canónica fixa, nunca a pergunta original, histórico ou dados da loja; os excertos externos aparecem como fonte web separada e não podem substituir preços, stock, compras, clientes ou outras respostas internas. Por omissão, a pesquisa fica desligada e não há chamadas externas.
 
 Resposta compatível com o frontend:
 
@@ -114,7 +117,9 @@ Resposta compatível com o frontend:
 {
   "answer": "...",
   "mode": "openai",
-  "generatedAt": "2026-11-12T22:00:00+01:00"
+  "generatedAt": "2026-11-12T22:00:00+01:00",
+  "sources": [{"kind":"database","label":"Produtos vendidos no período consultado"}],
+  "webSearchUsed": false
 }
 ```
 
@@ -202,7 +207,7 @@ A descrição dos formatos de tool calling e as referências oficiais consultada
 ## Fotografias, consentimento e Mensagens Inteligentes
 O gestor pode enviar `imageUrl` HTTP ou HTTPS no cadastro ou edição de um produto. O backend valida o esquema, host e limite de 500 caracteres, guarda a URL no campo `image_url` e não faz pedidos de rede para a imagem. Campos nutricionais são facultativos; só os marcados como verificados, com fonte e porção, são apresentados como nutrição confirmada.
 
-`marketingOptIn` é falso por omissão. A lista de destinatários inclui apenas clientes com consentimento activo e email não vazio. O perfil de hábitos é uma consulta read-only que faz JOIN de `Customer`, compras concluídas, linhas de compra e produtos; apresenta frequência, produtos, datas/horas, sazonalidade observada e intervalo médio. A próxima recompra só é estimada quando existem pelo menos três datas distintas (dois intervalos positivos). A ferramenta `get_customer_purchase_habits` é registada numa allowlist, com argumentos tipados e escopo por token opaco; não aceita SQL livre. A IA não recebe nome/email/telefone/cartão do destinatário. Produtos recomendados são filtrados pelo backend contra compras reais, produtos activos e stock positivo; IDs retornados pelo provider são cruzados com os candidatos. Valores nutricionais só são divulgados se verificados. O provider redige texto, nunca envia email; conteúdo inválido, não fundamentado ou com alegações não verificáveis é rejeitado e não cria um rascunho alternativo.
+`marketingOptIn` é falso por omissão. A lista de destinatários inclui apenas clientes com consentimento activo e email não vazio. O perfil de hábitos é uma consulta read-only que faz JOIN de `Customer`, compras concluídas, linhas de compra e produtos; apresenta frequência, produtos, datas/horas, sazonalidade observada e intervalo médio. A próxima recompra só é estimada quando existem pelo menos três datas distintas (dois intervalos positivos). A ferramenta `get_customer_purchase_habits` é registada numa allowlist, com argumentos tipados e escopo por token opaco; não aceita SQL livre. A IA não recebe nome/email/telefone/cartão do destinatário. Produtos recomendados são filtrados pelo backend contra compras reais, produtos activos e stock positivo; IDs retornados pelo provider são cruzados com os candidatos. Valores nutricionais só são divulgados se verificados. O provider redige texto, nunca envia email; conteúdo inválido, não fundamentado ou com alegações não verificáveis é rejeitado e não cria um rascunho alternativo. Cada mensagem guarda um snapshot JSON versionado no campo existente (sem alteração de schema/migração), com preço, quantidade habitual observada, stock, disponibilidade, subtotal e total; listas JSON antigas continuam legíveis. A aprovação, a entrada na fila e o worker revalidam preço e stock.
 
 Todas as rotas seguintes requerem Bearer de administrador:
 | Método e rota | Uso |
@@ -226,9 +231,4 @@ Antes de cada SMTP, o worker revalida consentimento/email e disponibilidade dos 
 
 A migração aditiva cria `product_categories`; em cada arranque, `seed_product_categories()` insere/actualiza apenas a lista-mestre de 28 categorias, mesmo quando `SEED_ON_STARTUP=false`. Esse seed não cria clientes, produtos, compras nem vendas. O formulário Angular obtém as opções pela rota autenticada `GET /api/v1/products/categories` (`string[]`) e envia a categoria seleccionada no cadastro. A API rejeita nomes fora da lista e mantém intactas categorias históricas já gravadas em produtos legados.
 
-
-
-read -s -p "Senha do Neon: " NEON_PASS; echo
-export NEON_URL="postgresql://neondb_owner:${npg_wgK4BWuJ3sNx}@ep-frosty-butterfly-banjcz4a-pooler.c-8.eu-central-1.aws.neon.tech/mercadodb?sslmode=require"
-
-pg_restore --no-owner --no-acl -d 'postgresql://neondb_owner:npg_wgK4BWuJ3sNx@ep-frosty-butterfly-banjcz4a-pooler.c-8.eu-central-1.aws.neon.tech/mercadodb?sslmode=require' mercadodb.dump
+Este repositório não deve conter credenciais, URLs de bases de dados com passwords nem dumps. Configure segredos localmente por variáveis de ambiente e rode-os se tiverem sido partilhados ou publicados.

@@ -1,8 +1,8 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Mercado API",
-    "description": "API REST do Mercado — contrato alinhado aos modelos Angular (Kz/AOA). A base é criada vazia; dados de demonstração só são carregados por opção explícita. O assistente usa tools de leitura e provider LLM opcional, sem execução de SQL pelo modelo.",
+    "title": "SmartBuy API",
+    "description": "API REST do SmartBuy — contrato alinhado aos modelos Angular (Kz/AOA). A base é criada vazia; dados de demonstração só são carregados por opção explícita. O assistente usa tools de leitura e provider LLM opcional, sem execução de SQL pelo modelo.",
     "version": "1.0.0"
   },
   "paths": {
@@ -1708,6 +1708,32 @@
         }
       }
     },
+    "/api/v1/assistant/capabilities": {
+      "get": {
+        "tags": [
+          "Assistente e IA"
+        ],
+        "summary": "Capabilities",
+        "operationId": "capabilities_api_v1_assistant_capabilities_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantCapabilities"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/assistant/ask": {
       "post": {
         "tags": [
@@ -2318,6 +2344,18 @@
         ],
         "title": "AnalyticsDashboard"
       },
+      "AssistantCapabilities": {
+        "properties": {
+          "publicWebSearchAvailable": {
+            "type": "boolean",
+            "title": "Publicwebsearchavailable",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "AssistantCapabilities"
+      },
       "AssistantHistoryMessage": {
         "properties": {
           "role": {
@@ -2370,6 +2408,11 @@
             "type": "array",
             "maxItems": 12,
             "title": "History"
+          },
+          "allowWebSearch": {
+            "type": "boolean",
+            "title": "Allowwebsearch",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -2396,6 +2439,19 @@
             "type": "string",
             "format": "date-time",
             "title": "Generatedat"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/AssistantSource"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Sources"
+          },
+          "webSearchUsed": {
+            "type": "boolean",
+            "title": "Websearchused",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -2405,6 +2461,45 @@
           "generatedAt"
         ],
         "title": "AssistantResponse"
+      },
+      "AssistantSource": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "database",
+              "web"
+            ],
+            "title": "Kind"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2083,
+                "minLength": 1,
+                "format": "uri"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "label"
+        ],
+        "title": "AssistantSource"
       },
       "BarcodeOut": {
         "properties": {
@@ -2633,7 +2728,8 @@
             "type": "string",
             "enum": [
               "Ativo",
-              "Novo"
+              "Novo",
+              "Inativo"
             ],
             "title": "Status"
           },
@@ -2760,7 +2856,8 @@
                 "type": "string",
                 "enum": [
                   "Ativo",
-                  "Novo"
+                  "Novo",
+                  "Inativo"
                 ]
               },
               {
@@ -3079,6 +3176,37 @@
             },
             "type": "array",
             "title": "Recommendedproducts"
+          },
+          "unavailableProducts": {
+            "items": {
+              "$ref": "#/components/schemas/RecommendedProduct"
+            },
+            "type": "array",
+            "title": "Unavailableproducts"
+          },
+          "basketTotalKz": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baskettotalkz"
+          },
+          "availableBasketTotalKz": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Availablebaskettotalkz"
           },
           "reason": {
             "type": "string",
@@ -4241,6 +4369,94 @@
               }
             ],
             "title": "Fiberg"
+          },
+          "typicalQuantity": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Typicalquantity"
+          },
+          "stockOnHand": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stockonhand"
+          },
+          "availableQuantity": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Availablequantity"
+          },
+          "subtotalKz": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subtotalkz"
+          },
+          "availableSubtotalKz": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Availablesubtotalkz"
+          },
+          "availability": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "available",
+                  "partial",
+                  "out_of_stock",
+                  "inactive"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Availability"
+          },
+          "recommended": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recommended"
           }
         },
         "additionalProperties": false,

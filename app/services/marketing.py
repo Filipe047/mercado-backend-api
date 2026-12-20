@@ -4,9 +4,11 @@ import logging
 import re
 import threading
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from statistics import mean
 from typing import Any, Callable
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import func, or_, select, update
@@ -23,6 +25,7 @@ from app.schemas.contracts import GenerateMessagesRequest, MarketingQueueRequest
 from app.services.customer_habits import get_customer_purchase_habits
 
 logger = logging.getLogger(__name__)
+LUANDA = ZoneInfo("Africa/Luanda")
 
 def _id(prefix: str) -> str:
     return f"{prefix}-{uuid4().hex}"
@@ -85,7 +88,7 @@ def _candidates(profile: dict[str, Any]) -> list[dict[str, Any]]:
     by_id = {p["productId"]: p for p in products}
     if not products:
         return []
-    today = _now().date().isoformat()
+    today = datetime.now(LUANDA).date().isoformat()
     ranked = sorted(products, key=lambda p: (-int(p.get("completedPurchaseCount", 0)), -int(p.get("unitsPurchased", 0)), p["name"].casefold()))
     due = sorted(
         (p for p in ranked if p.get("estimatedNextRepurchaseDate") and p["estimatedNextRepurchaseDate"] <= today),
@@ -133,6 +136,90 @@ def _public_product(p: dict[str, Any]) -> dict[str, Any]:
         "fiberG": p.get("fiberG") if verified else None,
     }
 
+def _money(value: Any) -> Decimal:
+    return Decimal(str(value or 0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+def _snapshot_product(product: dict[str, Any], *, recommended: bool) -> dict[str, Any]:
+    quantity = max(1, int(product.get("typicalQuantityPerPurchase") or 1))
+    stock = max(0, int(product.get("stockOnHand") or 0))
+    active = bool(product.get("active"))
+    price = _money(product.get("currentPriceKz"))
+    available_quantity = min(quantity, stock) if active else 0
+    if not active:
+        availability = "inactive"
+    elif stock <= 0:
+        availability = "out_of_stock"
+    elif available_quantity < quantity:
+        availability = "partial"
+    else:
+        availability = "available"
+    return {
+        **_public_product(product),
+        "typicalQuantity": quantity,
+        "stockOnHand": stock,
+        "availableQuantity": available_quantity,
+        "subtotalKz": float(price * quantity),
+        "availableSubtotalKz": float(price * available_quantity),
+        "availability": availability,
+        "recommended": recommended,
+    }
+
+def _snapshot_data(row: MarketingMessage) -> tuple[int, list[dict[str, Any]], list[dict[str, Any]]]:
+    try:
+        stored = json.loads(row.recommended_products or "[]")
+    except (ValueError, TypeError):
+        return 0, [], []
+    if isinstance(stored, dict):
+        recommended = stored.get("recommended", [])
+        unavailable = stored.get("unavailable", [])
+        return int(stored.get("schemaVersion", 0)), recommended if isinstance(recommended, list) else [], unavailable if isinstance(unavailable, list) else []
+    # Older messages persisted a plain list. Keep reading them unchanged.
+    return 0, stored if isinstance(stored, list) else [], []
+
+def _product_snapshot(profile: dict[str, Any], selected: list[dict[str, Any]]) -> dict[str, Any]:
+    selected_ids = {item["productId"] for item in selected}
+    unavailable = []
+    for product in profile.get("products", []):
+        quantity = max(1, int(product.get("typicalQuantityPerPurchase") or 1))
+        stock = max(0, int(product.get("stockOnHand") or 0))
+        if product["productId"] not in selected_ids and (not product.get("active") or stock < quantity):
+            unavailable.append(_snapshot_product(product, recommended=False))
+        if len(unavailable) >= 8:
+            break
+    return {
+        "schemaVersion": 2,
+        "recommended": [_snapshot_product(product, recommended=True) for product in selected],
+        "unavailable": unavailable,
+    }
+
+def _validate_product_snapshot(db: Session, row: MarketingMessage) -> str | None:
+    version, recommended, unavailable = _snapshot_data(row)
+    if not recommended:
+        return "A mensagem não contém produtos confirmáveis; gere novamente antes de aprovar ou enviar."
+    for item in [*recommended, *unavailable]:
+        product_id = item.get("productId")
+        product = db.get(Product, product_id) if product_id else None
+        stock = db.get(StockRecord, product_id) if product_id else None
+        on_hand = max(0, int(stock.on_hand if stock else 0))
+        if version < 2:
+            if not product or not product.active or on_hand <= 0:
+                return "Um produto recomendado já não está activo ou disponível; gere novamente a mensagem."
+            if _money(product.price) != _money(item.get("priceKz")):
+                return "O preço de um produto mudou desde a geração; gere novamente a mensagem para actualizar a cesta."
+            continue
+        if not product:
+            return "Um produto da cesta já não existe; gere novamente a mensagem."
+        if _money(product.price) != _money(item.get("priceKz")):
+            return "O preço de um produto mudou desde a geração; gere novamente a mensagem para actualizar a cesta."
+        current_status = "inactive" if not product.active else ("out_of_stock" if on_hand == 0 else "available")
+        requested = max(1, int(item.get("typicalQuantity") or 1))
+        current_available = min(requested, on_hand) if product.active else 0
+        if current_available < requested and current_available > 0:
+            current_status = "partial"
+        if current_status != item.get("availability") or current_available != int(item.get("availableQuantity") or 0):
+            return "O stock ou a disponibilidade da cesta mudou desde a geração; gere novamente a mensagem."
+    return None
+
 def _recommendation_reason(profile: dict[str, Any], selected: list[dict[str, Any]]) -> str:
     if not selected:
         return "Sugestão baseada no histórico de compras concluídas do cliente."
@@ -149,7 +236,7 @@ def _recommendation_reason(profile: dict[str, Any], selected: list[dict[str, Any
         if other:
             return f"{first['name']} foi comprado junto com {other['name']} em {other['purchaseCount']} compras concluídas; ambos estavam activos e com stock na geração."
     if count >= 2:
-        return f"{first['name']} foi comprado em {count} datas distintas e estava activo com stock na geração."
+        return f"{first['name']} foi comprado em {count} compras concluídas; estava activo com stock na geração."
     return f"{first['name']} consta de uma compra concluída do cliente e estava activo com stock na geração."
 
 def _safe_copy(db: Session, subject: str, body: str, candidates: list[dict[str, Any]]) -> bool:
@@ -204,6 +291,7 @@ def _generate_copy(db: Session, profile: dict[str, Any], candidates: list[dict[s
             {
                 "productId": p["productId"], "name": p["name"], "category": p["category"],
                 "completedPurchaseCount": p["completedPurchaseCount"],
+                "typicalQuantityPerPurchase": p.get("typicalQuantityPerPurchase"),
                 "averageIntervalDays": p.get("averageIntervalDays"),
                 "estimatedNextRepurchaseDate": p.get("estimatedNextRepurchaseDate"),
                 "coPurchasedWith": p.get("coPurchasedWith", [])[:3],
@@ -221,6 +309,8 @@ def _generate_copy(db: Session, profile: dict[str, Any], candidates: list[dict[s
         "pairedWithName": p.get("pairedWithName"),
         "coPurchaseCount": p.get("coPurchaseCount", 0),
         "activeAndInStock": bool(p["active"] and p["inStock"]),
+        "typicalQuantityPerPurchase": p.get("typicalQuantityPerPurchase"),
+        "stockOnHand": p.get("stockOnHand", 0),
     } for p in candidates]
     history = [{"role": "user", "content": json.dumps({"profileKey": profile_key, "purchaseHabits": public_habits, "candidateProducts": candidate_context}, ensure_ascii=False)}]
     system = (
@@ -275,14 +365,14 @@ def _generate_copy(db: Session, profile: dict[str, Any], candidates: list[dict[s
 
 def _message_out(db: Session, row: MarketingMessage) -> dict[str, Any]:
     customer = db.get(Customer, row.customer_id)
-    try:
-        products = json.loads(row.recommended_products or "[]")
-    except (ValueError, TypeError):
-        products = []
+    version, products, unavailable = _snapshot_data(row)
+    basket_total = round(sum(float(p.get("subtotalKz", 0) or 0) for p in products), 2) if version >= 2 else None
+    available_total = round(sum(float(p.get("availableSubtotalKz", 0) or 0) for p in products), 2) if version >= 2 else None
     return {
         "id": row.id, "customerId": row.customer_id, "customerName": customer.name if customer else "",
         "generationBatchId": row.generation_batch_id, "status": row.status, "subject": row.subject,
-        "body": row.body, "recommendedProducts": products, "reason": row.reason,
+        "body": row.body, "recommendedProducts": products, "unavailableProducts": unavailable,
+        "basketTotalKz": basket_total, "availableBasketTotalKz": available_total, "reason": row.reason,
         "deliveryBatchId": row.delivery_batch_id, "attemptCount": row.attempt_count,
         "maxAttempts": row.max_attempts, "lastError": row.last_error,
         "createdAt": row.created_at, "sentAt": row.sent_at,
@@ -322,7 +412,7 @@ def generate_messages(db: Session, payload: GenerateMessagesRequest, *, provider
         selected = [p for p in candidates if p["productId"] in selected_ids]
         if not selected:
             raise HTTPException(502, "A IA não seleccionou produtos elegíveis para esta mensagem.")
-        products = [_public_product(p) for p in selected]
+        products = _product_snapshot(profile, selected)
         # Customer name/email are added locally after generation, never sent to the provider.
         body = _personalized_body(body, customer.name)
         message = MarketingMessage(
@@ -371,6 +461,9 @@ def approve_message(db: Session, message_id: str) -> dict[str, Any]:
     customer = db.get(Customer, row.customer_id)
     if not customer or not customer.marketing_opt_in or not customer.email:
         raise HTTPException(409, "O cliente já não tem consentimento activo ou email válido")
+    snapshot_error = _validate_product_snapshot(db, row)
+    if snapshot_error:
+        raise HTTPException(409, snapshot_error)
     row.status = "approved"
     db.commit(); db.refresh(row)
     return _message_out(db, row)
@@ -402,7 +495,7 @@ def regenerate_message(db: Session, message_id: str, *, provider_factory: Callab
             id=_id("MSG"), customer_id=customer.id, generation_batch_id=row.generation_batch_id,
             status="draft", subject=subject[:180],
             body=body[:12000],
-            recommended_products=json.dumps([_public_product(p) for p in selected], ensure_ascii=False),
+            recommended_products=json.dumps(_product_snapshot(profile, selected), ensure_ascii=False),
             reason=_recommendation_reason(profile, selected), attempt_count=0,
             max_attempts=settings.marketing_max_attempts,
         )
@@ -413,7 +506,7 @@ def regenerate_message(db: Session, message_id: str, *, provider_factory: Callab
         db.commit(); db.refresh(replacement)
         return _message_out(db, replacement)
     row.subject, row.body = subject, body
-    row.recommended_products = json.dumps([_public_product(p) for p in selected], ensure_ascii=False)
+    row.recommended_products = json.dumps(_product_snapshot(profile, selected), ensure_ascii=False)
     row.reason = _recommendation_reason(profile, selected)
     row.status = "draft"
     row.last_error = None
@@ -430,6 +523,9 @@ def enqueue_messages(db: Session, payload: MarketingQueueRequest) -> dict[str, A
         customer = db.get(Customer, row.customer_id)
         if not customer or not customer.marketing_opt_in or not customer.email:
             raise HTTPException(409, "Um cliente perdeu consentimento ou já não tem email válido")
+        snapshot_error = _validate_product_snapshot(db, row)
+        if snapshot_error:
+            raise HTTPException(409, snapshot_error)
         if db.scalar(select(MarketingQueueItem.id).where(MarketingQueueItem.message_id == row.id)):
             raise HTTPException(409, "Uma ou mais mensagens já foram enfileiradas anteriormente")
     interval = payload.interval_seconds or settings.marketing_default_interval_seconds
@@ -507,18 +603,12 @@ def _process_queue_once_locked(db: Session, *, send_email: Callable[[str, str, s
         _set_batch_status(db, item.delivery_batch_id); db.commit()
         return {"status": "failed", "intervalSeconds": db.get(MarketingDeliveryBatch, item.delivery_batch_id).interval_seconds}
     # Product facts must remain valid up to dispatch; otherwise the message is not sent.
-    try:
-        products = json.loads(row.recommended_products or "[]")
-    except (ValueError, TypeError):
-        products = []
-    for p in products:
-        product = db.get(Product, p.get("productId"))
-        stock = db.get(StockRecord, p.get("productId"))
-        if not product or not product.active or not stock or stock.on_hand <= 0:
-            row.status, row.last_error = "failed", "Produto recomendado já não está activo e disponível; mensagem não enviada"
-            item.status, item.safe_to_retry, item.finished_at = "failed", False, _now()
-            _set_batch_status(db, item.delivery_batch_id); db.commit()
-            return {"status": "failed", "intervalSeconds": db.get(MarketingDeliveryBatch, item.delivery_batch_id).interval_seconds}
+    snapshot_error = _validate_product_snapshot(db, row)
+    if snapshot_error:
+        row.status, row.last_error = "failed", snapshot_error[:500]
+        item.status, item.safe_to_retry, item.finished_at = "failed", False, _now()
+        _set_batch_status(db, item.delivery_batch_id); db.commit()
+        return {"status": "failed", "intervalSeconds": db.get(MarketingDeliveryBatch, item.delivery_batch_id).interval_seconds}
     # Refresh consent from the database immediately before the SMTP call.
     db.refresh(customer)
     if not customer.marketing_opt_in or not customer.email:

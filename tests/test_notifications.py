@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from app.db.session import SessionLocal
-from app.models.entities import Customer, MarketingMessage, Purchase, PurchaseItem
+from app.models.entities import Customer, MarketingMessage, Product, Purchase, PurchaseItem, StockRecord
 
 
 def _customer(client, headers, *, consent=True, suffix=None):
@@ -88,6 +88,29 @@ def test_eligible_customers_and_read_only_habits_join_and_filters(client, auth_h
         assert get_customer_purchase_habits(db, non_opted["id"])["purchaseCount"] == 0
 
 
+def test_habits_count_purchases_not_distinct_dates_and_find_typical_quantity(client, auth_headers):
+    customer = _customer(client, auth_headers)
+    product = _product(client, auth_headers)
+    today = date.today()
+    with SessionLocal() as db:
+        for idx, (purchased_on, quantity) in enumerate(((today, 2), (today, 2), (today - timedelta(days=30), 5))):
+            purchase = Purchase(id=f"SAME-DAY-{uuid4().hex[:10]}-{idx}", customer_id=customer["id"],
+                date=purchased_on, time=f"{10 + idx:02d}:00", total=quantity * product["price"],
+                channel="Loja", status="Concluída")
+            purchase.items.append(PurchaseItem(product_id=product["id"], quantity=quantity, price=product["price"]))
+            db.add(purchase)
+        db.commit()
+        from app.services.customer_habits import get_customer_purchase_habits
+        habits = get_customer_purchase_habits(db, customer["id"])
+    item = habits["products"][0]
+    assert habits["purchaseCount"] == 3
+    assert habits["distinctPurchaseDates"] == 2
+    assert item["completedPurchaseCount"] == 3
+    assert item["distinctPurchaseDates"] == 2
+    assert item["typicalQuantityPerPurchase"] == 2
+    assert item["averageQuantityPerPurchase"] == 3
+
+
 def test_habits_tool_is_registered_scoped_and_does_not_expose_customer_pii(client, auth_headers):
     from app.ai.marketing_tools import GET_CUSTOMER_PURCHASE_HABITS, execute_marketing_tool
     from app.services.customer_habits import get_customer_purchase_habits
@@ -148,7 +171,70 @@ def test_provider_receives_minimized_context_and_generated_ids_are_backend_valid
     assert result["generatedCount"] == 1
     msg = result["messages"][0]
     assert [p["productId"] for p in msg["recommendedProducts"]] == [product["id"]]
+    assert msg["recommendedProducts"][0]["typicalQuantity"] == 1
+    assert msg["recommendedProducts"][0]["availableQuantity"] == 1
+    assert msg["basketTotalKz"] == product["price"]
+    assert msg["availableBasketTotalKz"] == product["price"]
     assert customer["name"] in msg["body"]
+
+
+def test_snapshot_shows_unavailable_habit_items_and_basket_totals(client, auth_headers):
+    customer = _customer(client, auth_headers)
+    available = _product(client, auth_headers)
+    unavailable = _product(client, auth_headers)
+    _add_purchases(customer["id"], [available, unavailable], prefix=f"BASKET-{uuid4().hex[:8]}")
+    with SessionLocal() as db:
+        stock = db.get(StockRecord, unavailable["id"])
+        stock.on_hand = 0
+        db.commit()
+    message = _generated(client, auth_headers, [customer])[0]
+    assert len(message["recommendedProducts"]) == 1
+    assert message["recommendedProducts"][0]["productId"] == available["id"]
+    assert message["basketTotalKz"] == available["price"]
+    assert message["availableBasketTotalKz"] == available["price"]
+    assert any(item["productId"] == unavailable["id"] and item["availability"] == "out_of_stock"
+        for item in message["unavailableProducts"])
+
+
+def test_price_and_stock_are_revalidated_at_approval_queue_and_dispatch(client, auth_headers, monkeypatch):
+    import app.services.marketing as service
+    customer = _customer(client, auth_headers)
+    product = _product(client, auth_headers)
+    _add_purchases(customer["id"], [product], prefix=f"REVALIDATE-{uuid4().hex[:8]}")
+    message = _generated(client, auth_headers, [customer])[0]
+    with SessionLocal() as db:
+        stored = db.get(Product, product["id"])
+        stored.price += 100
+        db.commit()
+    # Stale price is rejected before human approval.
+    assert client.post(f"/api/v1/marketing/messages/{message['id']}/approve", headers=auth_headers).status_code == 409
+    # Regeneration snapshots the new real price; approval succeeds.
+    regenerated = client.post(f"/api/v1/marketing/messages/{message['id']}/regenerate", headers=auth_headers)
+    assert regenerated.status_code == 200, regenerated.text
+    assert client.post(f"/api/v1/marketing/messages/{message['id']}/approve", headers=auth_headers).status_code == 200
+    # A price change after approval is rejected by the queue endpoint.
+    with SessionLocal() as db:
+        db.get(Product, product["id"]).price += 100
+        db.commit()
+    queue_response = client.post("/api/v1/marketing/queue", headers=auth_headers, json={"messageIds": [message["id"]]})
+    assert queue_response.status_code == 409
+
+    # A fresh snapshot can be queued, but stock changes before SMTP stop delivery.
+    regenerated = client.post(f"/api/v1/marketing/messages/{message['id']}/regenerate", headers=auth_headers)
+    assert regenerated.status_code == 200
+    assert client.post(f"/api/v1/marketing/messages/{message['id']}/approve", headers=auth_headers).status_code == 200
+    queued = client.post("/api/v1/marketing/queue", headers=auth_headers,
+        json={"messageIds": [message["id"]], "intervalSeconds": 1})
+    assert queued.status_code == 201, queued.text
+    with SessionLocal() as db:
+        db.get(StockRecord, product["id"]).on_hand = 0
+        db.commit()
+    sent = []
+    with SessionLocal() as db:
+        result = service.process_queue_once(db, send_email=lambda *args: sent.append(args),
+            delivery_batch_id=queued.json()["deliveryBatchId"])
+    assert result["status"] == "failed"
+    assert sent == []
 
 
 def test_generation_fails_closed_when_provider_is_missing(client, auth_headers, monkeypatch):

@@ -133,9 +133,11 @@ def get_customer_purchase_habits(db: Session, customer_id: str) -> dict[str, Any
                 "unit": unit,
                 "unitsPurchased": 0,
                 "purchaseDates": set(),
+                "quantityByPurchase": {},
                 "purchaseTimes": [],
                 "active": bool(active),
                 "inStock": int(on_hand or 0) > 0,
+                "stockOnHand": int(on_hand or 0),
                 "currentPriceKz": round(float(current_price or 0), 2),
                 "nutritionVerified": bool(nutrition_verified),
                 "nutritionServingSize": None,
@@ -148,6 +150,7 @@ def get_customer_purchase_habits(db: Session, customer_id: str) -> dict[str, Any
         )
         item["unitsPurchased"] += int(quantity)
         item["purchaseDates"].add(purchased_on)
+        item["quantityByPurchase"][purchase_id] = item["quantityByPurchase"].get(purchase_id, 0) + int(quantity)
         if time_text:
             item["purchaseTimes"].append(time_text)
         if nutrition_verified:
@@ -180,6 +183,8 @@ def get_customer_purchase_habits(db: Session, customer_id: str) -> dict[str, Any
     products: list[dict[str, Any]] = []
     for item in by_product.values():
         product_dates = sorted(item.pop("purchaseDates"))
+        quantity_by_purchase = item.pop("quantityByPurchase")
+        quantity_counts = Counter(quantity_by_purchase.values())
         product_intervals = [
             (next_date - previous_date).days
             for previous_date, next_date in zip(product_dates, product_dates[1:])
@@ -190,7 +195,15 @@ def get_customer_purchase_habits(db: Session, customer_id: str) -> dict[str, Any
             if len(product_intervals) >= 2
             else None
         )
-        item["completedPurchaseCount"] = len(product_dates)
+        item["completedPurchaseCount"] = len(quantity_by_purchase)
+        item["distinctPurchaseDates"] = len(product_dates)
+        item["averageQuantityPerPurchase"] = round(
+            sum(quantity_by_purchase.values()) / len(quantity_by_purchase), 1
+        ) if quantity_by_purchase else None
+        item["typicalQuantityPerPurchase"] = (
+            min((quantity for quantity, count in quantity_counts.items() if count == max(quantity_counts.values())))
+            if quantity_counts else None
+        )
         item["averageIntervalDays"] = average_product_interval
         item["estimatedNextRepurchaseDate"] = (
             (product_dates[-1] + timedelta(days=round(mean(product_intervals)))).isoformat()

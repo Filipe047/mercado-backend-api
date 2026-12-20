@@ -80,7 +80,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(
     title=settings.app_name,
     description=(
-        "API REST do Mercado — contrato alinhado aos modelos Angular (Kz/AOA). "
+        "API REST do SmartBuy — contrato alinhado aos modelos Angular (Kz/AOA). "
         "A base é criada vazia; dados de demonstração só são carregados por opção explícita. "
         "O assistente usa tools de leitura e provider LLM opcional, sem execução de SQL pelo modelo."
     ),

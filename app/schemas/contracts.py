@@ -295,11 +295,22 @@ class AssistantRequest(APIModel):
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
     customer_id: Annotated[str, StringConstraints(strip_whitespace=True, max_length=32)] | None = None
     history: Annotated[list[AssistantHistoryMessage], Field(max_length=12)] = Field(default_factory=list)
+    allow_web_search: bool = False
+
+class AssistantSource(APIModel):
+    kind: Literal["database", "web"]
+    label: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+    url: HttpUrl | None = None
+
+class AssistantCapabilities(APIModel):
+    public_web_search_available: bool = False
 
 class AssistantResponse(APIModel):
     answer: str
     mode: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)] = "rules-demo"
     generated_at: datetime
+    sources: list[AssistantSource] = Field(default_factory=list, max_length=20)
+    web_search_used: bool = False
 
 class EligibleCustomer(APIModel):
     id: str
@@ -343,6 +354,13 @@ class RecommendedProduct(APIModel):
     carbs_g: float | None = None
     fat_g: float | None = None
     fiber_g: float | None = None
+    typical_quantity: int | None = Field(default=None, ge=1)
+    stock_on_hand: int | None = Field(default=None, ge=0)
+    available_quantity: int | None = Field(default=None, ge=0)
+    subtotal_kz: float | None = Field(default=None, ge=0)
+    available_subtotal_kz: float | None = Field(default=None, ge=0)
+    availability: Literal["available", "partial", "out_of_stock", "inactive"] | None = None
+    recommended: bool | None = None
 
 class MarketingMessageOut(APIModel):
     id: str
@@ -353,6 +371,9 @@ class MarketingMessageOut(APIModel):
     subject: str
     body: str
     recommended_products: list[RecommendedProduct]
+    unavailable_products: list[RecommendedProduct] = Field(default_factory=list)
+    basket_total_kz: float | None = Field(default=None, ge=0)
+    available_basket_total_kz: float | None = Field(default=None, ge=0)
     reason: str
     delivery_batch_id: str | None = None
     attempt_count: int
